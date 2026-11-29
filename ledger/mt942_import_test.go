@@ -380,3 +380,250 @@ func TestImportMT942EmptyReport(t *testing.T) {
 		t.Errorf("summary mismatches = %+v, want none (no lines to bound the window)", rep.SummaryMismatches)
 	}
 }
+
+// mt942ExportLedger is a bare ledger wired to an audit log, with
+// acct1 reachable under the mt942-system external mapping (the
+// :25: account the correspondent bank names), so an MT942 report
+// can be imported with no journal rows at all.
+func mt942ExportLedger(t *testing.T) *Ledger {
+	t.Helper()
+	l := mt202ExportTestLedger(t, mustAuditLog(t))
+	if err := l.SetExternalMapping("acct1", ExternalSystemMT942, "DE89370400440532013000", "test"); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// mt942ExportDoc renders a one-line MT942 interim report citing
+// MT202-REF-1: one :61: line, and :90D:/:90C: trailers that foot
+// it. mark is the C/D mark, amount the 15d comma amount, floor
+// the :34F: body ("" omits it), debit/credit the trailer bodies.
+// The export-tier tests below assert only Lines and the match
+// counters: the :90D:/:90C: trailer fold still reads the journal
+// only (LG-490), so a report whose D line matched an outbound
+// MT202 carries a D-side summary mismatch until that item lands.
+func mt942ExportDoc(stmtRef, floor, mark, amount, debit, credit string) string {
+	return mt942Doc(stmtRef, "acct1", floor, "2610101200",
+		[]string{":61:2610051005" + mark + amount + "NTRF//MT202-REF-1"},
+		debit, credit)
+}
+
+// A :61: D line citing an outbound MT202 this ledger rendered
+// (second form, LG-489) matches against the export registry: no
+// journal row exists, so EntryID stays empty and the :20: is
+// carried as ExportReference, with the export's amount and the
+// credit leg in the report.
+func TestImportMT942ExportMatch(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-1", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Matched != 1 || rep.Mismatched != 0 || rep.Unmatched != 0 {
+		t.Fatalf("match counts = %d/%d/%d, want 1/0/0", rep.Matched, rep.Mismatched, rep.Unmatched)
+	}
+	m := rep.Lines[0]
+	if m.Status != CAMT053Matched {
+		t.Fatalf("line = %+v, want matched", m)
+	}
+	if m.EntryID != "" {
+		t.Errorf("entry_id = %q, want empty (the export posts no journal row)", m.EntryID)
+	}
+	if m.ExportReference != "MT202-REF-1" {
+		t.Errorf("export_reference = %q, want MT202-REF-1", m.ExportReference)
+	}
+	if m.EntryAmountCents != 250000 {
+		t.Errorf("entry amount = %d, want 250000 (the export's amount)", m.EntryAmountCents)
+	}
+	if m.EntryCredit {
+		t.Errorf("entry credit = true, want false (an outbound MT202 is the credit leg)")
+	}
+	if m.Reason != "" {
+		t.Errorf("reason = %q, want empty on a match", m.Reason)
+	}
+}
+
+// A :61: D line citing an outbound MT202 whose amount disagrees
+// is mismatched, with both sides in the report and the :20:
+// named.
+func TestImportMT942ExportAmountMismatch(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-AM", "USDC1000,00", "D", "2400,00", "12400,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Mismatched != 1 || rep.Lines[0].Status != CAMT053Mismatched {
+		t.Fatalf("line = %+v, want mismatched", rep.Lines[0])
+	}
+	m := rep.Lines[0]
+	if m.ExportReference != "MT202-REF-1" || m.EntryAmountCents != 250000 {
+		t.Errorf("line = %+v, want export MT202-REF-1 at 250000", m)
+	}
+	if m.Reason != "amount differs: report 240000, export 250000" {
+		t.Errorf("reason = %q, want the both-amounts reason", m.Reason)
+	}
+}
+
+// A :61: C line citing an outbound MT202 is a direction mismatch:
+// the export is the credit leg (money out), a C line claims money
+// in.
+func TestImportMT942ExportDirectionMismatch(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-DM", "USDC1000,00", "C", "2500,00", "00,00", "12500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Mismatched != 1 || rep.Lines[0].Status != CAMT053Mismatched {
+		t.Fatalf("line = %+v, want mismatched", rep.Lines[0])
+	}
+	m := rep.Lines[0]
+	if m.ExportReference != "MT202-REF-1" || m.EntryCredit {
+		t.Errorf("line = %+v, want export MT202-REF-1 with entry_credit false", m)
+	}
+	if m.Reason != "direction differs: report and export disagree on the C/D mark" {
+		t.Errorf("reason = %q, want the direction reason", m.Reason)
+	}
+}
+
+// Journal first (LG-489): a reference that is both a journal key
+// (the seeded entry's ID) and an outbound MT202 :20: matches the
+// journal row — ExportReference stays empty.
+func TestImportMT942JournalBeatsExport(t *testing.T) {
+	l := mt942ExportLedger(t)
+	mt942Seed(t, l, "MT202-REF-1", "acct1", "bank", 250000, time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC))
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-JB", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	m := rep.Lines[0]
+	// The journal row is the debit leg (money in) while the line
+	// is a debit, so the journal path mismatches on direction —
+	// and the export tier is never reached.
+	if m.Status != CAMT053Mismatched || m.EntryID != "MT202-REF-1" {
+		t.Fatalf("line = %+v, want mismatched on MT202-REF-1", m)
+	}
+	if m.ExportReference != "" {
+		t.Errorf("export_reference = %q, want empty (journal wins)", m.ExportReference)
+	}
+	if m.Reason != "direction differs: report and journal disagree on the C/D mark" {
+		t.Errorf("reason = %q, want the journal direction reason", m.Reason)
+	}
+}
+
+// A :61: line citing a :20: this ledger never rendered is still
+// unmatched, with the journal reason.
+func TestImportMT942ExportUnregistered(t *testing.T) {
+	l := mt942ExportLedger(t)
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-NO", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	m := rep.Lines[0]
+	if m.Status != CAMT053Unmatched {
+		t.Fatalf("line = %+v, want unmatched", m)
+	}
+	if m.ExportReference != "" {
+		t.Errorf("export_reference = %q, want empty", m.ExportReference)
+	}
+	if m.Reason != "no journal entry carries this reference" {
+		t.Errorf("reason = %q, want the journal reason", m.Reason)
+	}
+}
+
+// Currency (LG-489): a report naming EUR through :34F: never
+// matches a USD export — the export is no candidate, exactly as
+// if it were unregistered.
+func TestImportMT942ExportCurrencyMismatch(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-CM", "EURC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	m := rep.Lines[0]
+	if m.Status != CAMT053Unmatched {
+		t.Fatalf("line = %+v, want unmatched (EUR report, USD export)", m)
+	}
+	if m.ExportReference != "" {
+		t.Errorf("export_reference = %q, want empty", m.ExportReference)
+	}
+	if m.Reason != "no journal entry carries this reference" {
+		t.Errorf("reason = %q, want the journal reason", m.Reason)
+	}
+}
+
+// No :34F: (LG-489, the MT942-only branch): the report names no
+// currency, so the export's own currency is the only currency
+// there is and the match is currency-agnostic.
+func TestImportMT942ExportNoCurrency(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-NC", "", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Matched != 1 || rep.Lines[0].Status != CAMT053Matched {
+		t.Fatalf("line = %+v, want matched", rep.Lines[0])
+	}
+	if rep.Lines[0].ExportReference != "MT202-REF-1" {
+		t.Errorf("export_reference = %q, want MT202-REF-1", rep.Lines[0].ExportReference)
+	}
+	if rep.Currency != "" {
+		t.Errorf("currency = %q, want empty (no :34F:)", rep.Currency)
+	}
+	if len(rep.SummaryMismatches) != 0 {
+		t.Errorf("summary mismatches = %+v, want none (no :34F:, no fold)", rep.SummaryMismatches)
+	}
+}
+
+// Restart recovery (LG-489): the export registry is in-memory, so
+// a report arriving before the outbound MT202 is re-exported is
+// unmatched; re-exporting the same :20: with the same terms
+// restores it (a warm re-export is a Duplicate), and a fresh
+// report document then matches.
+func TestImportMT942ExportRestartRecovery(t *testing.T) {
+	l := mt942ExportLedger(t)
+
+	first, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-R1", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if first.Lines[0].Status != CAMT053Unmatched {
+		t.Fatalf("first line = %+v, want unmatched (empty registry)", first.Lines[0])
+	}
+
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("re-export: %v", err)
+	}
+	again, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator")
+	if err != nil {
+		t.Fatalf("re-export again: %v", err)
+	}
+	if !again.Duplicate {
+		t.Errorf("re-export: duplicate = false, want true")
+	}
+
+	second, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-R2", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if second.Lines[0].Status != CAMT053Matched || second.Lines[0].ExportReference != "MT202-REF-1" {
+		t.Fatalf("second line = %+v, want matched via export MT202-REF-1", second.Lines[0])
+	}
+}

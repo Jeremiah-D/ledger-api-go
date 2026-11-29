@@ -9821,10 +9821,24 @@ the journal by its reference and — when the report names a currency
 through `:34F:` — compares the `:90D:`/`:90C:` trailers with the
 journal's debit/credit totals folded over the report window (from
 the earliest `:61:` value date to the `:13D:` report instant). A
-line that disagrees with its journal row lands in the report as
-mismatched or unmatched, and a trailer that disagrees with the
-journal fold lands as a `MT942SummaryMismatch` (`reported_cents`
-vs `ledger_cents`, side `D` or `C`); neither ever fails the import.
+line whose reference names no journal row but an outbound MT202 this
+ledger rendered is matched against the export record instead
+(LG-489): amount, currency and direction are compared, `EntryID`
+stays empty — the export posts no journal row — and
+`ExportReference` carries the `:20:`; without `:34F:` the export
+match is currency-agnostic, the export's own currency being the only
+currency there is. A line that disagrees with its journal row (or
+its export record) lands in the report as mismatched or unmatched,
+and a trailer that disagrees with the journal fold lands as a
+`MT942SummaryMismatch` (`reported_cents` vs `ledger_cents`, side
+`D` or `C`); neither ever fails the import. The trailer fold still
+reads the journal only, so a line matched to an outbound MT202
+leaves a residual equal to its amount in the `:90D:`/`:90C:`
+comparison. The export registry is in-memory (LG-470): after a
+restart, a report arriving before the outbound MT202 is re-exported
+is unmatched; re-exporting the same `:20:` with the same terms
+re-registers it (a `Duplicate`), and a fresh report document then
+matches — re-importing the same document returns the stored report.
 The `:34F:` floor limit and the per-line `:86:` text ride along in
 the report verbatim. Draft-only: the import writes no journal rows,
 enters no hash chain, bumps no version, and never adjusts the

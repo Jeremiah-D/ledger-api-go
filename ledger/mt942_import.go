@@ -102,9 +102,9 @@ var ErrMT942UnknownAccount = errors.New("ledger: mt942 inbound: account is unkno
 // mismatch. Supplementary carries the line's :86: text verbatim
 // when the bank attached one. ExportReference names the outbound
 // MT202 export (:20:) the reference hit instead of a journal row
-// (LG-486, MT900/MT910 import only): an outbound MT202 posts no
-// journal entry, so EntryID stays empty and the :20: is the
-// match's provenance. Other importers never set it.
+// (LG-489, MT942 import; LG-486, MT900/MT910 import): an outbound
+// MT202 posts no journal entry, so EntryID stays empty and the
+// :20: is the match's provenance. Other importers never set it.
 type MT942LineMatch struct {
 	Reference        string             `json:"reference"`
 	ValueDate        time.Time          `json:"value_date"`
@@ -595,7 +595,23 @@ func (l *Ledger) mt942KnownAccountLocked(acct AccountID) bool {
 // carries no currency, so when the report names one (through
 // :34F:) candidates must be in that currency; when it names none
 // (currency == "") the match is currency-agnostic — the document
-// gives no currency to filter on. Callers must hold l.mu (either
+// gives no currency to filter on. When no journal row carries the
+// reference, the second form (LG-489) consults the outbound MT202
+// export registry (mt202Exports, read directly under the held
+// lock — never via GetMT202Export, which would take the read lock
+// under this write lock and deadlock): a :20: registered there is
+// compared on amount and direction, with the :20: carried as
+// ExportReference and EntryID left empty — the export posts no
+// journal row, so there is no entry to name. The journal is
+// always consulted first: a reference that is both a journal key
+// and an outbound :20: matches the journal row. The currency rule
+// is the report's own: when the report names a currency the
+// export must be in it, exactly as the journal path filters;
+// when it names none (currency == "") the export's own currency
+// is the only currency there is, so the match is
+// currency-agnostic. An outbound MT202 is the credit leg of its
+// own account (money out), so a D line agrees with it on
+// direction and a C line does not. Callers must hold l.mu (either
 // lock suffices).
 func (l *Ledger) mt942MatchLineLocked(account AccountID, currency string, line MT940Line) MT942LineMatch {
 	match := MT942LineMatch{
@@ -621,8 +637,41 @@ func (l *Ledger) mt942MatchLineLocked(account AccountID, currency string, line M
 	}
 	switch len(cands) {
 	case 0:
-		match.Status = CAMT053Unmatched
-		match.Reason = "no journal entry carries this reference"
+		// Second form (LG-489): the reference names an outbound
+		// MT202 this ledger rendered, registered in mt202Exports
+		// under its :20:. The registry is read directly under
+		// the held lock — never via GetMT202Export, which would
+		// take the read lock under this write lock and deadlock.
+		// The export is a candidate only in the report's
+		// currency when the report names one (through :34F:), a
+		// :20: registered in another currency leaves the line
+		// unmatched exactly as if it were unregistered; with no
+		// :34F: the export's own currency is the only currency
+		// there is, so the match is currency-agnostic. The
+		// export is the credit leg of its own account (money
+		// out), so a D line agrees on direction and a C line
+		// does not. Only amount and direction are compared —
+		// never the value date (the :61: family precedent of
+		// not comparing dates).
+		if rec, ok := l.mt202Exports[line.Reference]; ok && (currency == "" || rec.Request.Currency == currency) {
+			exportCredit := false
+			match.ExportReference = line.Reference
+			match.EntryAmountCents = rec.Request.AmountCents
+			match.EntryCredit = exportCredit
+			if rec.Request.AmountCents == line.AmountCents && exportCredit == line.Credit {
+				match.Status = CAMT053Matched
+			} else {
+				match.Status = CAMT053Mismatched
+				if rec.Request.AmountCents != line.AmountCents {
+					match.Reason = fmt.Sprintf("amount differs: report %d, export %d", line.AmountCents, rec.Request.AmountCents)
+				} else {
+					match.Reason = "direction differs: report and export disagree on the C/D mark"
+				}
+			}
+		} else {
+			match.Status = CAMT053Unmatched
+			match.Reason = "no journal entry carries this reference"
+		}
 	case 1:
 		e := cands[0]
 		// Direction is account-centric, mirroring the export:
@@ -688,9 +737,20 @@ func (l *Ledger) mt942FoldWindowLocked(account AccountID, currency string, from,
 // review.
 //
 // Line matches: a line whose reference names no journaled row is
-// unmatched; one whose row disagrees on amount or direction is
-// mismatched, with both sides in the report. Neither fails the
-// import — the report is evidence, not a booking. Trailer
+// unmatched — unless it names an outbound MT202 this ledger
+// rendered, which is matched against the export record instead
+// (LG-489: amount, currency and direction compared, EntryID left
+// empty, ExportReference carrying the :20:; without :34F: the
+// match is currency-agnostic, the export's own currency being the
+// only currency there is); one whose row (or export) disagrees on
+// amount or direction is mismatched, with both sides in the
+// report. Neither fails the import — the report is evidence, not
+// a booking. The export registry is in-memory (LG-470): after a
+// restart, a report arriving before the outbound MT202 is
+// re-exported is unmatched; re-exporting the same :20: with the
+// same terms re-registers it (a Duplicate), and a fresh report
+// document then matches — re-importing the same document returns
+// the stored report. Trailer
 // differences: a :90D:/:90C: total that disagrees with the
 // journal fold lands in SummaryMismatches and never fails the
 // import, along the MT941 balance mismatch. The window fold is
