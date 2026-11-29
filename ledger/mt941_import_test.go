@@ -259,3 +259,152 @@ func TestParseMT941CurrencyMismatch(t *testing.T) {
 		t.Errorf("ParseMT941 currency mismatch: err = %v, want ErrInvalidMT941", err)
 	}
 }
+
+// A :60F: that agrees with the ledger fold before its value date
+// adds no mismatch: the opening (150,00, seeded the day before
+// the opening value date) and the closing both foot (LG-492).
+func TestImportMT941OpeningBalanceAgrees(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	// Opening 150,00 on 2026-10-06, no window movement, closing
+	// 150,00 — the ledger holds 150,00 at both instants.
+	doc := mt941Doc("OPEN-OK-1", "acct1", "1", "1", "2610101200", "C261006USD150,00",
+		"00,00", "00,00", "C261010USD150,00", "C261010USD150,00", "C261010USD150,00", "")
+	rep, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT941: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+	if !rep.HasOpeningBalance || rep.OpeningBalanceCents != 15000 {
+		t.Errorf("opening = %v/%d, want true/15000", rep.HasOpeningBalance, rep.OpeningBalanceCents)
+	}
+}
+
+// Only the :60F: disagrees: the bank reports the opening 50,00
+// high and a :90D: line compensates by the same amount, so the
+// document still foots and the :62F: still agrees with the ledger
+// — the single mismatch pins the break to the opening instant.
+func TestImportMT941OpeningBalanceMismatchOnly(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	// Opening 200,00 on 2026-10-05, but the ledger folds 0 before
+	// that day (the seed posts at 10:00 on the day itself); the
+	// :90D: 50,00 compensates, so :62F: 150,00 agrees.
+	doc := mt941Doc("OPEN-MISM-1", "acct1", "1", "1", "2610101200", "C261005USD200,00",
+		"150,00", "00,00", "C261010USD150,00", "C261010USD150,00", "C261010USD150,00", "")
+	rep, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT941: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("mismatches = %+v, want 1", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.Currency != "USD" || m.ReportedCents != 20000 || m.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want USD/20000/0", m)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v", m.At, want)
+	}
+}
+
+// Both balances disagree: the opening mismatch is listed first,
+// and the two are told apart by At.
+func TestImportMT941OpeningAndClosingBalanceMismatch(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	doc := mt941Doc("OPEN-CLOSE-1", "acct1", "1", "1", "2610101200", "C261005USD200,00",
+		"00,00", "00,00", "C261010USD200,00", "C261010USD200,00", "C261010USD200,00", "")
+	rep, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT941: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("mismatches = %+v, want 2", rep.BalanceMismatches)
+	}
+	opening, closing := rep.BalanceMismatches[0], rep.BalanceMismatches[1]
+	if opening.ReportedCents != 20000 || opening.LedgerCents != 0 {
+		t.Errorf("opening mismatch = %+v, want 20000/0", opening)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !opening.At.Equal(want) {
+		t.Errorf("opening At = %v, want %v", opening.At, want)
+	}
+	if closing.ReportedCents != 20000 || closing.LedgerCents != 15000 {
+		t.Errorf("closing mismatch = %+v, want 20000/15000", closing)
+	}
+	if want := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC); !closing.At.Equal(want) {
+		t.Errorf("closing At = %v, want %v", closing.At, want)
+	}
+}
+
+// A report without :60F: compares :62F: only, as before: one
+// mismatch at the :13D: instant.
+func TestImportMT941NoOpeningBalanceUnchanged(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	doc := mt941Doc("NOOPEN-1", "acct1", "1", "1", "2610101200", "",
+		"00,00", "1300,00", "C261010USD300,00", "C261010USD300,00", "C261010USD300,00", "")
+	rep, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT941: %v", err)
+	}
+	if rep.HasOpeningBalance {
+		t.Errorf("has_opening_balance = true, want false")
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("mismatches = %+v, want 1", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.ReportedCents != 30000 || m.LedgerCents != 15000 {
+		t.Errorf("mismatch = %+v, want 30000/15000", m)
+	}
+	if want := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v", m.At, want)
+	}
+}
+
+// A row dated on the opening value date counts as a line, not as
+// opening: the seed posts at 10:00 on 2026-10-05, the :60F: of
+// 0,00 on that day agrees with the fold before it.
+func TestImportMT941OpeningBalanceSameDayRowNotOpening(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	doc := mt941Doc("OPEN-DAY-1", "acct1", "1", "1", "2610101200", "C261005USD0,00",
+		"00,00", "1150,00", "C261010USD150,00", "C261010USD150,00", "C261010USD150,00", "")
+	rep, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT941: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+}
+
+// Re-importing a document with an opening mismatch returns the
+// stored report — the opening mismatch included — with Duplicate
+// set.
+func TestImportMT941OpeningMismatchIdempotentReplay(t *testing.T) {
+	l := New()
+	mt941Seed(t, l)
+	doc := mt941Doc("OPEN-IDEM-1", "acct1", "1", "1", "2610101200", "C261005USD200,00",
+		"150,00", "00,00", "C261010USD150,00", "C261010USD150,00", "C261010USD150,00", "")
+	first, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("first ImportMT941: %v", err)
+	}
+	if first.Duplicate || len(first.BalanceMismatches) != 1 {
+		t.Fatalf("first import: duplicate=%v mismatches=%+v, want false/1", first.Duplicate, first.BalanceMismatches)
+	}
+	second, err := l.ImportMT941("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("second ImportMT941: %v", err)
+	}
+	if !second.Duplicate {
+		t.Errorf("second import: duplicate = false, want true")
+	}
+	if len(second.BalanceMismatches) != 1 || second.BalanceMismatches[0] != first.BalanceMismatches[0] {
+		t.Errorf("replay mismatches = %+v, want %+v", second.BalanceMismatches, first.BalanceMismatches)
+	}
+}

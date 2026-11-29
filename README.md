@@ -9736,11 +9736,14 @@ account's balance snapshot. `ledger.ParseMT941` is the inverse
 of `RenderMT941Statement` (same tag block, same canonical order,
 same self-consistency: `:62F:` must equal `:60F:` + `:90C:` −
 `:90D:`, `:64:`/`:65:` must restate `:62F:`, one currency
-throughout), and `ledger.ImportMT941` compares the `:62F:` book
-balance at the `:13D:` instant with the balance the journal folds
-at the same instant. A disagreement is recorded as a
-`MT941BalanceMismatch` (`reported_cents` vs `ledger_cents`) and
-never fails the import; the `:90D:`/`:90C:` summaries and the
+throughout), and `ledger.ImportMT941` compares the `:60F:` opening
+balance with the balance the journal folds before its value date
+and the `:62F:` book balance at the `:13D:` instant with the
+balance the journal folds at the same instant. A disagreement is
+recorded as a `MT941BalanceMismatch` (`reported_cents` vs
+`ledger_cents`) and never fails the import — the opening mismatch,
+when present, is listed first, and the two are told apart by `at`,
+the opening value date versus the `:13D:` instant; the `:90D:`/`:90C:` summaries and the
 `:86:` text ride along in the report verbatim. Draft-only: the
 import writes no journal rows, enters no hash chain, bumps no
 version, and never adjusts the ledger — a mismatch is evidence

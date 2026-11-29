@@ -112,3 +112,67 @@ func TestMT941ImportEndpoint(t *testing.T) {
 		t.Errorf("metrics missing ledger_mt941_imports_total 6")
 	}
 }
+
+// POST /mt941/import with a :60F: that disagrees with the ledger
+// fold before its value date: 200, one opening mismatch whose `at`
+// is the opening value date, and no closing mismatch (LG-492).
+func TestMT941ImportEndpointOpeningMismatch(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+	acct := "acct1"
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"`+acct+`","credit_account":"equity","amount_cents":15000,"currency":"USD","memo":"seed","idempotency_key":"mt941-imp-open-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	// The :13D: instant is tomorrow noon, after the seeded entry,
+	// so the ledger balance at that instant is the seeded 150,00.
+	// The :60F: value date is today: the seed posts after midnight,
+	// so the ledger fold before it is 0 — and the :90D: 50,00
+	// compensates the high opening, so the :62F: still agrees.
+	now := time.Now().UTC()
+	tomorrow := now.Add(24 * time.Hour)
+	dt13 := tomorrow.Format("0601021504")
+	vd := tomorrow.Format("060102")
+	openVD := now.Format("060102")
+	doc := strings.Join([]string{
+		":20:HTTP-941-OPEN-1",
+		":25:" + acct,
+		":28C:1/1",
+		":13D:" + dt13,
+		":60F:C" + openVD + "USD200,00",
+		":90D:150,00",
+		":90C:00,00",
+		":62F:C" + vd + "USD150,00",
+		":64:C" + vd + "USD150,00",
+		":65:C" + vd + "USD150,00",
+	}, "\n")
+	raw, err := json.Marshal(map[string]string{"account": acct, "mt941": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/mt941/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /mt941/import: status=%d body=%v", code, body)
+	}
+	mismatches, ok := body["balance_mismatches"].([]any)
+	if !ok || len(mismatches) != 1 {
+		t.Fatalf("balance_mismatches = %v, want 1", body["balance_mismatches"])
+	}
+	m, ok := mismatches[0].(map[string]any)
+	if !ok {
+		t.Fatalf("mismatch = %T, want object", mismatches[0])
+	}
+	if n, _ := m["reported_cents"].(float64); n != 20000 {
+		t.Errorf("reported_cents = %v, want 20000", m["reported_cents"])
+	}
+	if n, _ := m["ledger_cents"].(float64); n != 0 {
+		t.Errorf("ledger_cents = %v, want 0", m["ledger_cents"])
+	}
+	openingDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if at, _ := m["at"].(string); at != openingDay.Format(time.RFC3339) {
+		t.Errorf("at = %q, want %q", at, openingDay.Format(time.RFC3339))
+	}
+}

@@ -14,15 +14,17 @@ import (
 // of the MT941 lifecycle, the FIN version of the camt.052 import
 // (LG-408). A bank hands us an MT941 balance report; ParseMT941
 // parses it and ImportMT941 returns a pre-posting reconciliation
-// report: the :62F:/:64: book balance at the :13D: instant is
-// compared with the balance the journal folds at the same instant,
-// and the :90D:/:90C: summaries ride along in the report.
+// report: the :60F: opening balance is compared with the balance
+// the journal folds before its value date (LG-492), and the
+// :62F:/:64: book balance at the :13D: instant is compared with
+// the balance the journal folds at the same instant; the
+// :90D:/:90C: summaries ride along in the report.
 //
 // Like the camt.052 import, this is deliberately a draft, not a
 // posting: it writes no journal rows, enters no hash chain, and
-// bumps no version. A :62F: that disagrees with the ledger balance
-// is reported, never fail-closed — the import is evidence, not a
-// booking — and the ledger is never adjusted to close the gap.
+// bumps no version. A :60F: or :62F: that disagrees with the ledger
+// balance is reported, never fail-closed — the import is evidence,
+// not a booking — and the ledger is never adjusted to close the gap.
 // Duplicate imports of the same document are idempotent via the
 // document's SHA-256 (see mt941Imports on Ledger).
 //
@@ -72,11 +74,13 @@ var ErrInvalidMT941 = errors.New("ledger: invalid MT941 document")
 // layer maps it to 422.
 var ErrMT941UnknownAccount = errors.New("ledger: mt941 inbound: account is unknown")
 
-// MT941BalanceMismatch is one :62F: book balance that disagrees
-// with the ledger: the balance the report claims (ReportedCents)
-// against the balance the journal folds at the same instant
-// (LedgerCents). Reported-only: the import never adjusts the books
-// to close the gap.
+// MT941BalanceMismatch is one :60F: or :62F: book balance that
+// disagrees with the ledger: the balance the report claims
+// (ReportedCents) against the balance the journal folds at the same
+// instant (LedgerCents) — for :60F:, the fold before its value
+// date, so a row dated on that day counts as a line, not as
+// opening. Reported-only: the import never adjusts the books to
+// close the gap.
 type MT941BalanceMismatch struct {
 	Currency      string    `json:"currency"`
 	ReportedCents int64     `json:"reported_cents"`
@@ -87,10 +91,12 @@ type MT941BalanceMismatch struct {
 // MT941ImportReport is the full pre-posting report for one imported
 // MT941 balance report. Amounts are signed cents (credit positive,
 // debit negative — the C/D mark folded in), so the report reads
-// without re-deriving the marks. BalanceMismatches names the :62F:
-// balance that disagreed with the ledger at import time (LG-444);
-// :64: is compared through :62F:, which the parser already proved
-// it restates. Duplicate is true when the report is a replay of an
+// without re-deriving the marks. BalanceMismatches names the :60F:
+// (LG-492) or :62F: (LG-444) balance that disagreed with the ledger
+// at import time — the two are told apart by At, the opening value
+// date versus the :13D: instant; :64: is compared through :62F:,
+// which the parser already proved it restates. Duplicate is true
+// when the report is a replay of an
 // earlier import of the same document (see ImportMT941).
 type MT941ImportReport struct {
 	DocumentSHA256        string                 `json:"document_sha256"`
@@ -527,16 +533,20 @@ func (l *Ledger) mt941KnownAccountLocked(acct AccountID) bool {
 // ImportMT941 imports a SWIFT FIN MT941 balance report as a
 // pre-posting reconciliation report for account: it parses the
 // document, resolves the :25: account (which must be the import
-// target), and compares the :62F: book balance — :64: restates it
-// by construction — at the :13D: instant with the balance the
-// journal folds at the same instant. Nothing is posted, no hash
+// target), compares the :60F: opening balance with the balance the
+// journal folds before its value date (LG-492), and compares the
+// :62F: book balance — :64: restates it by construction — at the
+// :13D: instant with the balance the journal folds at the same
+// instant. Nothing is posted, no hash
 // chain is entered, and the journal version does not move — the
 // report is a draft for the operator to review.
 //
-// Balances: a :62F: that disagrees with the ledger lands in
-// BalanceMismatches and never fails the import — the report is
-// evidence, not a booking. The :90D:/:90C: summaries and the :86:
-// text ride along in the report verbatim.
+// Balances: a :60F: or :62F: that disagrees with the ledger lands
+// in BalanceMismatches and never fails the import — the report is
+// evidence, not a booking — with the opening mismatch listed first,
+// so a break before the window reads before a break inside it. The
+// :90D:/:90C: summaries and the :86: text ride along in the report
+// verbatim. A report without :60F: compares :62F: only, as before.
 //
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns
@@ -601,6 +611,23 @@ func (l *Ledger) ImportMT941(account AccountID, data []byte) (*MT941ImportReport
 	if stmt.OpeningBalance != nil {
 		report.HasOpeningBalance = true
 		report.OpeningBalanceCents = mt941Signed(*stmt.OpeningBalance)
+	}
+	// :60F: is the opening balance at the start of its value date:
+	// compare it with the ledger balance folded before that
+	// instant, so every row dated on the opening day counts as a
+	// line, not as opening (LG-492, the MT950 :751-757 precedent).
+	// A disagreement is reported, never fail-closed; a report
+	// without :60F: skips this comparison.
+	if stmt.OpeningBalance != nil {
+		opening := mt941Signed(*stmt.OpeningBalance)
+		if got := l.balanceAtTimeLocked(account, stmt.ClosingBalance.Currency, stmt.OpeningBalance.ValueDate); got != opening {
+			report.BalanceMismatches = append(report.BalanceMismatches, MT941BalanceMismatch{
+				Currency:      stmt.ClosingBalance.Currency,
+				ReportedCents: opening,
+				LedgerCents:   got,
+				At:            stmt.OpeningBalance.ValueDate,
+			})
+		}
 	}
 	// :62F: is the book balance at the :13D: instant: compare it
 	// with the ledger balance folded at the same instant. A
