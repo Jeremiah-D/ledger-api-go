@@ -9831,10 +9831,12 @@ currency there is. A line that disagrees with its journal row (or
 its export record) lands in the report as mismatched or unmatched,
 and a trailer that disagrees with the journal fold lands as a
 `MT942SummaryMismatch` (`reported_cents` vs `ledger_cents`, side
-`D` or `C`); neither ever fails the import. The trailer fold still
-reads the journal only, so a line matched to an outbound MT202
-leaves a residual equal to its amount in the `:90D:`/`:90C:`
-comparison. The export registry is in-memory (LG-470): after a
+`D` or `C`); neither ever fails the import. A `:61:` D line matched to
+an outbound MT202 counts into the debit fold by report membership
+(LG-490) — the export posts no journal row, so the journal fold never
+sees it, and the export record carries no value date, so no window
+applies; only matched export lines count, and a C line citing an
+outbound MT202 stays mismatched and never counts. The export registry is in-memory (LG-470): after a
 restart, a report arriving before the outbound MT202 is re-exported
 is unmatched; re-exporting the same `:20:` with the same terms
 re-registers it (a `Duplicate`), and a fresh report document then

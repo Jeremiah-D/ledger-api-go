@@ -704,7 +704,11 @@ func (l *Ledger) mt942MatchLineLocked(account AccountID, currency string, line M
 // account books as its debit leg read C (money in, credit side),
 // as its credit leg D (money out, debit side); a self-transfer
 // reads as a credit, the same bias the export uses. Pending-review
-// rows never touched balances and are excluded. Callers must hold
+// rows never touched balances and are excluded. The fold reads the
+// journal only; the ImportMT942 call site (LG-490) adds each
+// matched outbound-MT202 line's amount into the debit fold, by
+// report membership — the export posts no journal row, so the
+// journal fold never sees it. Callers must hold
 // l.mu (either lock suffices).
 func (l *Ledger) mt942FoldWindowLocked(account AccountID, currency string, from, until time.Time) (debitTotal, creditTotal int64) {
 	for _, id := range l.byAccount[account] {
@@ -753,7 +757,11 @@ func (l *Ledger) mt942FoldWindowLocked(account AccountID, currency string, from,
 // the stored report. Trailer
 // differences: a :90D:/:90C: total that disagrees with the
 // journal fold lands in SummaryMismatches and never fails the
-// import, along the MT941 balance mismatch. The window fold is
+// import, along the MT941 balance mismatch. A :61: D line matched
+// against an outbound MT202 (LG-489) posts no journal row, so the
+// journal fold never sees it — its amount is counted into the
+// debit fold by report membership (LG-490), so a fully matched
+// report carries no residual summary mismatch for it. The window fold is
 // approximate by construction — an MT942 covers the transactions
 // since the last statement, and the earliest line value date is
 // the only window bound the document carries — so a mismatch
@@ -851,6 +859,25 @@ func (l *Ledger) ImportMT942(account AccountID, data []byte) (*MT942ImportReport
 			}
 		}
 		debitFold, creditFold := l.mt942FoldWindowLocked(account, currency, earliest, stmt.ReportDateTime)
+		// Outbound MT202 lines (LG-490): a :61: D line matched
+		// against the export registry posts no journal row, so
+		// the journal fold above never sees it — yet the :90D:
+		// trailer foots it. Count each matched export line's
+		// amount into the debit fold, by report membership: the
+		// export record carries no value date, so no window
+		// applies. Only matched lines count — a mismatched
+		// export line (amount or direction) is not in the
+		// trailer's footing — and journal-first matching
+		// already guarantees a line counted here has no journal
+		// row, so nothing is double-counted. The credit fold
+		// is untouched: an export is money out, a D line, and
+		// a C line citing an outbound MT202 is mismatched and
+		// never counts.
+		for _, m := range report.Lines {
+			if m.Status == CAMT053Matched && m.ExportReference != "" && m.EntryID == "" {
+				debitFold = satAddInt64(debitFold, m.EntryAmountCents)
+			}
+		}
 		if debitFold != stmt.DebitSummary.AmountCents {
 			report.SummaryMismatches = append(report.SummaryMismatches, MT942SummaryMismatch{
 				Currency:      currency,

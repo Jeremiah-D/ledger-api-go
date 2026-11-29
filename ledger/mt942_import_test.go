@@ -398,10 +398,11 @@ func mt942ExportLedger(t *testing.T) *Ledger {
 // MT202-REF-1: one :61: line, and :90D:/:90C: trailers that foot
 // it. mark is the C/D mark, amount the 15d comma amount, floor
 // the :34F: body ("" omits it), debit/credit the trailer bodies.
-// The export-tier tests below assert only Lines and the match
-// counters: the :90D:/:90C: trailer fold still reads the journal
-// only (LG-490), so a report whose D line matched an outbound
-// MT202 carries a D-side summary mismatch until that item lands.
+// The export-tier tests below assert Lines and the match counters;
+// the fold tests after them assert the :90D:/:90C: trailer fold
+// too — a matched outbound-MT202 D line counts into the debit
+// fold by report membership (LG-490), so a fully matched report
+// carries no summary mismatch for it.
 func mt942ExportDoc(stmtRef, floor, mark, amount, debit, credit string) string {
 	return mt942Doc(stmtRef, "acct1", floor, "2610101200",
 		[]string{":61:2610051005" + mark + amount + "NTRF//MT202-REF-1"},
@@ -625,5 +626,175 @@ func TestImportMT942ExportRestartRecovery(t *testing.T) {
 	}
 	if second.Lines[0].Status != CAMT053Matched || second.Lines[0].ExportReference != "MT202-REF-1" {
 		t.Fatalf("second line = %+v, want matched via export MT202-REF-1", second.Lines[0])
+	}
+}
+
+// A report whose single :61: D line matches an outbound MT202
+// carries no summary mismatch (LG-490, regression pin): before
+// this item the journal-only fold read 0 against the :90D:
+// trailer's 250000 — a D-side shortfall of exactly the export
+// amount on an otherwise fully matched report.
+func TestImportMT942ExportFoldClearsSummaryMismatch(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-F0", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Matched != 1 || rep.Mismatched != 0 || rep.Unmatched != 0 {
+		t.Fatalf("match counts = %d/%d/%d, want 1/0/0", rep.Matched, rep.Mismatched, rep.Unmatched)
+	}
+	if len(rep.SummaryMismatches) != 0 {
+		t.Errorf("summary mismatches = %+v, want none", rep.SummaryMismatches)
+	}
+}
+
+// A report mixing a journal D line and an export D line folds
+// both into the :90D: trailer (LG-490): the journal row through
+// the window fold, the export line through report membership.
+func TestImportMT942ExportFoldMixedJournalAndExport(t *testing.T) {
+	l := mt942ExportLedger(t)
+	mt942Seed(t, l, "j-1", "bank", "acct1", 100000, time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC))
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	doc := mt942Doc("EX-MIX", "acct1", "USDC1000,00", "2610101200", []string{
+		":61:2610051005D1000,00NTRF//j-1",
+		":61:2610051005D2500,00NTRF//MT202-REF-1",
+	}, "23500,00", "00,00")
+	rep, err := l.ImportMT942("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Matched != 2 {
+		t.Fatalf("matched = %d, want 2 (lines = %+v)", rep.Matched, rep.Lines)
+	}
+	if len(rep.SummaryMismatches) != 0 {
+		t.Errorf("summary mismatches = %+v, want none", rep.SummaryMismatches)
+	}
+}
+
+// A :61: C line citing an outbound MT202 stays mismatched and
+// never counts into the fold (LG-490): the credit trailer still
+// disagrees with the journal-only credit fold.
+func TestImportMT942ExportFoldDirectionMismatchNotCounted(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-FDM", "USDC1000,00", "C", "2500,00", "00,00", "12500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Lines[0].Status != CAMT053Mismatched {
+		t.Fatalf("line = %+v, want mismatched", rep.Lines[0])
+	}
+	if len(rep.SummaryMismatches) != 1 {
+		t.Fatalf("summary mismatches = %+v, want exactly one C-side entry", rep.SummaryMismatches)
+	}
+	mm := rep.SummaryMismatches[0]
+	if mm.Side != "C" || mm.ReportedCents != 250000 || mm.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want C side reported 250000 ledger 0", mm)
+	}
+}
+
+// A :61: D line whose amount disagrees with the export is
+// mismatched and never counts into the fold (LG-490): the debit
+// trailer still disagrees with the journal-only debit fold.
+func TestImportMT942ExportFoldAmountMismatchNotCounted(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-FAM", "USDC1000,00", "D", "2400,00", "12400,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Lines[0].Status != CAMT053Mismatched {
+		t.Fatalf("line = %+v, want mismatched", rep.Lines[0])
+	}
+	if len(rep.SummaryMismatches) != 1 {
+		t.Fatalf("summary mismatches = %+v, want exactly one D-side entry", rep.SummaryMismatches)
+	}
+	mm := rep.SummaryMismatches[0]
+	if mm.Side != "D" || mm.ReportedCents != 240000 || mm.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want D side reported 240000 ledger 0", mm)
+	}
+}
+
+// The same outbound :20: cited by two reports counts into each
+// report's own fold once (LG-490): attribution is by report
+// membership, not by a once-ever set.
+func TestImportMT942ExportFoldSameRefTwoReports(t *testing.T) {
+	l := mt942ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	for _, ref := range []string{"EX-S1", "EX-S2"} {
+		rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc(ref, "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+		if err != nil {
+			t.Fatalf("ImportMT942(%s): %v", ref, err)
+		}
+		if rep.Matched != 1 {
+			t.Fatalf("%s: matched = %d, want 1", ref, rep.Matched)
+		}
+		if len(rep.SummaryMismatches) != 0 {
+			t.Errorf("%s: summary mismatches = %+v, want none", ref, rep.SummaryMismatches)
+		}
+	}
+}
+
+// A :61: line citing a :20: this ledger never rendered is still
+// unmatched and the fold is unchanged (LG-490): the debit trailer
+// still disagrees with the journal-only debit fold.
+func TestImportMT942ExportFoldUnregisteredNotCounted(t *testing.T) {
+	l := mt942ExportLedger(t)
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-FUN", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	if rep.Lines[0].Status != CAMT053Unmatched {
+		t.Fatalf("line = %+v, want unmatched", rep.Lines[0])
+	}
+	if len(rep.SummaryMismatches) != 1 {
+		t.Fatalf("summary mismatches = %+v, want exactly one D-side entry", rep.SummaryMismatches)
+	}
+	mm := rep.SummaryMismatches[0]
+	if mm.Side != "D" || mm.ReportedCents != 250000 || mm.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want D side reported 250000 ledger 0", mm)
+	}
+}
+
+// Journal first (LG-490): a reference that is both a journal key
+// and an outbound MT202 :20: matches the journal row, so the
+// export amount is never added to the fold — the journal row is
+// counted once, on the credit side, and both trailer sides still
+// disagree with the fold.
+func TestImportMT942ExportFoldJournalBeatsExport(t *testing.T) {
+	l := mt942ExportLedger(t)
+	mt942Seed(t, l, "MT202-REF-1", "acct1", "bank", 250000, time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC))
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT942("acct1", []byte(mt942ExportDoc("EX-FJB", "USDC1000,00", "D", "2500,00", "12500,00", "00,00")))
+	if err != nil {
+		t.Fatalf("ImportMT942: %v", err)
+	}
+	m := rep.Lines[0]
+	if m.Status != CAMT053Mismatched || m.EntryID != "MT202-REF-1" || m.ExportReference != "" {
+		t.Fatalf("line = %+v, want journal-mismatched with no export reference", m)
+	}
+	if len(rep.SummaryMismatches) != 2 {
+		t.Fatalf("summary mismatches = %+v, want one D-side and one C-side entry", rep.SummaryMismatches)
+	}
+	// The fold appends the D side first, then the C side.
+	d, c := rep.SummaryMismatches[0], rep.SummaryMismatches[1]
+	if d.Side != "D" || d.ReportedCents != 250000 || d.LedgerCents != 0 {
+		t.Errorf("D mismatch = %+v, want reported 250000 ledger 0", d)
+	}
+	if c.Side != "C" || c.ReportedCents != 0 || c.LedgerCents != 250000 {
+		t.Errorf("C mismatch = %+v, want reported 0 ledger 250000", c)
 	}
 }

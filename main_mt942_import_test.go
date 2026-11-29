@@ -173,3 +173,60 @@ func TestMT942ImportEndpoint_MatchesOutboundMT202Export(t *testing.T) {
 		t.Errorf("entry_id present = %v, want absent (the export posts no journal row)", line["entry_id"])
 	}
 }
+
+// A :61: D line citing an outbound MT202 registered over HTTP
+// matches through the export tier and counts into the debit fold
+// (LG-490): 200, one matched line, and no summary_mismatches —
+// the :90D: trailer's 250000 is covered by the export line, not
+// the journal. With :34F: present the fold runs, unlike the
+// no-currency export test above.
+func TestMT942ImportEndpoint_ExportFoldClearsSummaryMismatch(t *testing.T) {
+	l := ledger.New()
+	if err := l.SetExternalMapping("acct1", ledger.ExternalSystemMT942, "DE89370400440532013000", "test"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newRouter(l))
+	defer srv.Close()
+
+	exportBody := `{"sender_lt":"BANKUS33","receiver_lt":"BANKDEFFXXXX","transaction_reference":"MT202-REF-1","related_reference":"ORIG-REF-9","value_date":"2026-10-22","currency":"USD","amount_cents":250000,"ordering_institution_bic":"BANKUS33","beneficiary_institution_bic":"BANKDEFF"}`
+	code, _, msg := postTextResp(t, srv.URL+"/exports/mt202", exportBody)
+	if code != http.StatusOK {
+		t.Fatalf("POST /exports/mt202: status=%d body=%s, want 200", code, msg)
+	}
+
+	doc := strings.Join([]string{
+		":20:HTTP-942-EXF",
+		":25:acct1",
+		":28C:1/1",
+		":34F:USDC1000,00",
+		":13D:2610101200",
+		":61:2610051005D2500,00NTRF//MT202-REF-1",
+		":90D:12500,00",
+		":90C:00,00",
+	}, "\n")
+	raw, err := json.Marshal(map[string]string{"account": "acct1", "mt942": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/mt942/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /mt942/import: status=%d body=%v, want 200", code, body)
+	}
+	if n, _ := body["matched"].(float64); n != 1 {
+		t.Errorf("matched = %v, want 1", body["matched"])
+	}
+	lines, _ := body["lines"].([]any)
+	if len(lines) != 1 {
+		t.Fatalf("lines = %v, want 1", body["lines"])
+	}
+	line, _ := lines[0].(map[string]any)
+	if line["status"] != "matched" {
+		t.Errorf("line status = %v, want matched", line["status"])
+	}
+	if line["export_reference"] != "MT202-REF-1" {
+		t.Errorf("export_reference = %v, want MT202-REF-1", line["export_reference"])
+	}
+	if _, ok := body["summary_mismatches"]; ok {
+		t.Errorf("summary_mismatches present on a fully matched report: %v", body["summary_mismatches"])
+	}
+}
