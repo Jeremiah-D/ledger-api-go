@@ -9658,9 +9658,9 @@ the `:20:`. The export registry is in-memory, so after a restart
 a statement arriving before the MT202 is re-exported is still
 unmatched, and re-exporting the same `:20:` with the same terms
 restores the match (re-importing the same document still returns
-the stored report). The `:62F:` comparison still folds the
-journal only, so a line matched to an outbound MT202 leaves a
-balance residual equal to its amount in `balance_mismatches`.
+the stored report). The `:62F:` comparison folds the journal,
+less each line matched to an outbound MT202 (LG-491), so a fully
+matched statement leaves `balance_mismatches` empty.
 The `:62F:` closing balance is compared with the ledger balance folded at the end of the closing day. The
 parser is the strict inverse of `RenderMT940Statement` — the
 bare tag block `:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:`
@@ -9912,9 +9912,10 @@ disagrees with its journal row (or its export record) lands in
 the report as mismatched or unmatched, and a balance that
 disagrees with the journal fold lands as a `MT950BalanceMismatch`
 (`reported_cents` vs `ledger_cents`); neither ever fails the
-import. The balance fold still reads the journal only, so a line
-matched to an outbound MT202 leaves a residual equal to its
-amount in the `:62F:` comparison. The export registry is
+import. The `:62F:` fold reads the journal, less each line
+matched to an outbound MT202 (LG-491), so a fully matched
+statement leaves the `:62F:` comparison clean; the `:60F:` fold
+still reads the journal only. The export registry is
 in-memory (LG-470): after a restart, a statement arriving before
 the outbound MT202 is re-exported is unmatched; re-exporting the
 same `:20:` with the same terms re-registers it (a `Duplicate`),

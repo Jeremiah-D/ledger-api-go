@@ -614,9 +614,9 @@ func (l *Ledger) mt940MatchLineLocked(account AccountID, currency string, line M
 // both sides in the report. Neither fails the import — the report
 // is evidence, not a booking. Balances: a :62F: that disagrees
 // with the ledger lands in BalanceMismatches and never fails the
-// import — the balance fold still reads the journal only, so a
-// line matched to an outbound MT202 leaves a residual equal to
-// its amount there.
+// import — the balance fold reads the journal, less each line
+// matched to an outbound MT202 (LG-491), so a fully matched
+// statement reconciles.
 //
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns
@@ -690,11 +690,30 @@ func (l *Ledger) ImportMT940(account AccountID, data []byte) (*MT940ImportReport
 	// the next day, so every row dated on the closing day counts.
 	// A disagreement is reported, never fail-closed.
 	foldAt := stmt.ClosingBalance.ValueDate.AddDate(0, 0, 1)
-	if got := l.balanceAtTimeLocked(account, stmt.ClosingBalance.Currency, foldAt); got != reported {
+	ledgerBalance := l.balanceAtTimeLocked(account, stmt.ClosingBalance.Currency, foldAt)
+	// Outbound MT202 lines (LG-491): a :61: D line matched
+	// against the export registry posts no journal row, so the
+	// journal fold above never sees it — yet the :62F: closing
+	// balance foots it. Count each matched export line's amount
+	// out of the fold, by report membership: the export record
+	// carries no value date, so no window applies. Only matched
+	// lines count — a mismatched export line (amount or
+	// direction) is not in the closing balance's footing — and
+	// journal-first matching already guarantees a line counted
+	// here has no journal row, so nothing is double-counted.
+	// The adjustment is a subtraction: an export is money out,
+	// a D line, and a C line citing an outbound MT202 is
+	// mismatched and never counts.
+	for _, m := range report.Lines {
+		if m.Status == CAMT053Matched && m.ExportReference != "" && m.EntryID == "" {
+			ledgerBalance = satAddInt64(ledgerBalance, -m.EntryAmountCents)
+		}
+	}
+	if ledgerBalance != reported {
 		report.BalanceMismatches = append(report.BalanceMismatches, MT940BalanceMismatch{
 			Currency:      stmt.ClosingBalance.Currency,
 			ReportedCents: reported,
-			LedgerCents:   got,
+			LedgerCents:   ledgerBalance,
 			At:            foldAt,
 		})
 	}

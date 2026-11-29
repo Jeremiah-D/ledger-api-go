@@ -582,3 +582,136 @@ func TestImportMT940ExportRestartRecovery(t *testing.T) {
 		t.Fatalf("second line = %+v, want matched via export MT202-REF-1", second.Lines[0])
 	}
 }
+
+// A fully matched statement whose only line cites an outbound
+// MT202 (LG-491) reconciles its :62F: balance: the export posts
+// no journal row, but the matched line's amount counts out of
+// the closing fold, so no residual remains.
+func TestImportMT940ExportBalanceReconciles(t *testing.T) {
+	l := mt940ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-EXB", "D", "2500,00", "D261005USD2500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if rep.Matched != 1 || rep.Mismatched != 0 || rep.Unmatched != 0 {
+		t.Fatalf("match counts = %d/%d/%d, want 1/0/0", rep.Matched, rep.Mismatched, rep.Unmatched)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (the matched export line counts into the :62F: fold)", rep.BalanceMismatches)
+	}
+}
+
+// A journal line and an export line in one statement each count
+// once: the journal row folds, the export line adjusts, and the
+// :62F: reconciles.
+func TestImportMT940ExportBalanceJournalAndExportMix(t *testing.T) {
+	l := mt940ExportLedger(t)
+	mt940Seed(t, l)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	doc := mt940Doc("STMT-MIX", "DE89370400440532013000", "C261005USD0,00", "D261005USD2350,00", "D261005USD2350,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"),
+		mt940Line("261005", "1005", "D", "2500,00", "MT202-REF-1"))
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if rep.Matched != 2 || rep.Mismatched != 0 || rep.Unmatched != 0 {
+		t.Fatalf("match counts = %d/%d/%d, want 2/0/0", rep.Matched, rep.Mismatched, rep.Unmatched)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (journal 150,00 folds, export 2500,00 adjusts)", rep.BalanceMismatches)
+	}
+}
+
+// A C line citing an outbound MT202 is mismatched on direction
+// and never counts into the fold: the :62F: residual is reported
+// as-is.
+func TestImportMT940ExportBalanceCreditLineResidual(t *testing.T) {
+	l := mt940ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-EXC", "C", "2500,00", "C261005USD2500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if rep.Mismatched != 1 || rep.Lines[0].ExportReference != "MT202-REF-1" {
+		t.Fatalf("line = %+v, want mismatched via export MT202-REF-1", rep.Lines[0])
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("balance mismatches = %+v, want 1 (the C line never counts)", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.ReportedCents != 250000 || m.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want reported 250000 vs ledger 0", m)
+	}
+}
+
+// An export line that mismatches on amount, or cites a :20: the
+// ledger never rendered, is not counted into the fold: the :62F:
+// residual is unchanged.
+func TestImportMT940ExportBalanceMismatchedExportNotCounted(t *testing.T) {
+	l := mt940ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-EXAM2", "D", "2400,00", "D261005USD2400,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940 (amount mismatch): %v", err)
+	}
+	if rep.Lines[0].Status != CAMT053Mismatched {
+		t.Fatalf("line = %+v, want mismatched on amount", rep.Lines[0])
+	}
+	if len(rep.BalanceMismatches) != 1 || rep.BalanceMismatches[0].LedgerCents != 0 {
+		t.Errorf("balance mismatches = %+v, want 1 with ledger 0", rep.BalanceMismatches)
+	}
+
+	plain := mt940ExportLedger(t)
+	rep, err = plain.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-NOEX2", "D", "2500,00", "D261005USD2500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940 (unregistered): %v", err)
+	}
+	if rep.Lines[0].Status != CAMT053Unmatched {
+		t.Fatalf("line = %+v, want unmatched", rep.Lines[0])
+	}
+	if len(rep.BalanceMismatches) != 1 || rep.BalanceMismatches[0].ReportedCents != -250000 || rep.BalanceMismatches[0].LedgerCents != 0 {
+		t.Errorf("balance mismatches = %+v, want 1 reported -250000 vs ledger 0", rep.BalanceMismatches)
+	}
+}
+
+// A reference that is both a journal key and an outbound :20:
+// matches the journal row (LG-487) and counts exactly once: the
+// journal fold already carries it, so the export tier adds
+// nothing and the :62F: reconciles.
+func TestImportMT940ExportBalanceJournalWinsCountsOnce(t *testing.T) {
+	l := mt940ExportLedger(t)
+	if _, _, err := l.Post(JournalEntry{
+		ID: "MT202-REF-1", DebitAccount: "bank", CreditAccount: "acct1",
+		AmountCents: 250000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-JW", "D", "2500,00", "D261005USD2500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	m := rep.Lines[0]
+	if m.Status != CAMT053Matched || m.EntryID != "MT202-REF-1" {
+		t.Fatalf("line = %+v, want matched on journal MT202-REF-1", m)
+	}
+	if m.ExportReference != "" {
+		t.Errorf("export_reference = %q, want empty (journal wins)", m.ExportReference)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (the journal row counts once)", rep.BalanceMismatches)
+	}
+}
