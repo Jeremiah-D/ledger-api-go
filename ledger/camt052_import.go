@@ -21,8 +21,11 @@ import (
 //
 // Like the camt.053 import (LG-103), this is deliberately a draft,
 // not a posting: it writes no journal rows, enters no hash chain, and
-// bumps no version. A CLBD that disagrees with the ledger balance is
-// reported, never fail-closed — the import is evidence, not a booking.
+// bumps no version. An OPBD or CLBD that disagrees with the ledger
+// balance is reported, never fail-closed — the import is evidence,
+// not a booking. The OPBD is compared the same way (LG-496): an
+// opening gap is reported ahead of the closing one, so a residual can
+// be located before the window instead of inside it.
 // Duplicate imports of the same document are idempotent via the
 // document's SHA-256 (see camt052Imports on Ledger).
 
@@ -44,7 +47,7 @@ type CAMT052Statement struct {
 	Transactions []CAMT053Transaction
 }
 
-// CAMT052BalanceMismatch is one CLBD balance that disagrees with the
+// CAMT052BalanceMismatch is one OPBD/CLBD balance that disagrees with the
 // ledger: the balance the report claims (ReportedCents) against the
 // balance the journal folds at the same instant (LedgerCents).
 // Reported-only: the import never adjusts the books to close the gap.
@@ -292,9 +295,11 @@ func (l *Ledger) balanceAtTimeLocked(account AccountID, currency string, at time
 // the camt.053 and OFX imports share: exactly one candidate is
 // matched; several is mismatched; none is unmatched.
 //
-// Balances: every CLBD is compared with the ledger balance folded at
-// the same instant; a disagreement lands in BalanceMismatches and
-// never fails the import — the report is evidence, not a booking.
+// Balances: every OPBD and CLBD is compared with the ledger balance
+// folded at the same instant — the OPBD first, so an opening gap
+// precedes the closing one in BalanceMismatches; a disagreement lands
+// in BalanceMismatches and never fails the import — the report is
+// evidence, not a booking.
 //
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns the
@@ -357,6 +362,23 @@ func (l *Ledger) ImportCAMT052(account AccountID, data []byte, opts CAMT053Impor
 			report.Mismatched++
 		}
 		report.Items = append(report.Items, item)
+	}
+	// OPBD is the opening booked balance: compare it with the ledger
+	// balance folded at the same instant, ahead of the CLBD check, so
+	// a mismatch report orders the opening gap before the closing
+	// one. A disagreement is reported, never fail-closed.
+	for _, b := range stmt.Balances {
+		if b.Type != CAMT052BalanceOPBD {
+			continue
+		}
+		if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {
+			report.BalanceMismatches = append(report.BalanceMismatches, CAMT052BalanceMismatch{
+				Currency:      b.Currency,
+				ReportedCents: b.AmountCents,
+				LedgerCents:   got,
+				At:            b.At,
+			})
+		}
 	}
 	// CLBD is the closing booked balance: compare it with the ledger
 	// balance folded at the same instant. A disagreement is reported,

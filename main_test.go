@@ -1161,3 +1161,67 @@ func TestHandleCAMT053ImportBalances(t *testing.T) {
 		t.Errorf("matched = %v, want 1", body["matched"])
 	}
 }
+
+// TestHandleCAMT052ImportBalances (LG-496): the HTTP import reports
+// the OPBD balance comparison end to end — the OPBD gap is the first
+// balance_mismatches entry, stamped at the window start (Since).
+func TestHandleCAMT052ImportBalances(t *testing.T) {
+	l := ledger.New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := ledger.AccountID("DE89370400440532013000")
+	if _, _, err := l.Post(ledger.JournalEntry{ID: "b-1", DebitAccount: acct, CreditAccount: "equity", AmountCents: 10000, Currency: "EUR", CreatedAt: base}); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	srv := httptest.NewServer(newRouter(l))
+	defer srv.Close()
+
+	// The OPBD claims 55.55 but the ledger folds to 0.00 at the
+	// window start; the CLBD agrees (100.00 at 14:00).
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.02">
+  <BkToCstmrAcctRpt>
+    <GrpHdr><MsgId>MSG-HTTP-052</MsgId></GrpHdr>
+    <Rpt>
+      <Id>RPT-HTTP</Id>
+      <Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">55.55</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-10-05</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><DtTm>2026-10-05T14:00:00Z</DtTm></Dt></Bal>
+      <Ntry><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-10-05</Dt></BookgDt></Ntry>
+    </Rpt>
+  </BkToCstmrAcctRpt>
+</Document>`
+	payload, err := json.Marshal(map[string]string{"account": string(acct), "camt052": doc})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	resp, err := http.Post(srv.URL+"/camt052/import", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("POST /camt052/import: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, body)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	mm, ok := body["balance_mismatches"].([]any)
+	if !ok || len(mm) != 1 {
+		t.Fatalf("balance_mismatches = %v, want exactly the OPBD gap", body["balance_mismatches"])
+	}
+	m0, ok := mm[0].(map[string]any)
+	if !ok {
+		t.Fatalf("balance_mismatches[0] = %#v, want an object", mm[0])
+	}
+	if m0["at"] != "2026-10-05T00:00:00Z" {
+		t.Errorf("first mismatch at = %v, want 2026-10-05T00:00:00Z (the OPBD start, Since)", m0["at"])
+	}
+	if m0["reported_cents"] != float64(5555) || m0["ledger_cents"] != float64(0) {
+		t.Errorf("first mismatch = %v, want reported 5555 ledger 0", m0)
+	}
+	if body["matched"] != float64(1) {
+		t.Errorf("matched = %v, want 1", body["matched"])
+	}
+}

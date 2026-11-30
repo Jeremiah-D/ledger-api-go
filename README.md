@@ -9229,9 +9229,10 @@ Go: `ledger.ExportCAMT052` / `ledger.RenderCAMT052Report`。
   可调）；每笔附 `DraftEntry`（`camt053/<rptID>/<seq>`），供复核后
   入账。
 - **余额随报告返回**：`balances` 字段原样带回报告里的全部 `OPBD`/
-  `CLBD` 快照（每币种一对）；每条 `CLBD` 与账本在同一时刻折出的
-  余额比对，不一致只进 `balance_mismatches` 报告、不 fail-closed——
-  import 只做证据、不动账。
+  `CLBD` 快照（每币种一对）；每条 `OPBD`/`CLBD` 与账本在同一时刻折出的
+  余额比对（LG-496：`OPBD` 期初也比对，`At` 为窗口起点 `Since`；`OPBD`
+  不符排在 `CLBD` 之前），不一致只进 `balance_mismatches` 报告、不
+  fail-closed——import 只做证据、不动账。
 - 报告账户与目标账户不匹配、零 `Ntry` 文档、畸形文档均为 `400`；
   同一文档重导返回原报告且 `duplicate=true`（SHA-256 登记，
   快照往返保留，去重登记与 camt.053 同制）。

@@ -264,10 +264,10 @@ func TestImportCAMT052BalanceMismatch(t *testing.T) {
 	acct := AccountID("DE89370400440532013000")
 	mustPostOFX(t, l, "b-1", acct, "equity", 10000, "EUR", base)
 	day := base.Format("2006-01-02")
-	// The CLBD claims 999.99 but the ledger folds to 100.00 — the
-	// import must still succeed and report the gap. The OPBD is
-	// deliberately wrong too (55.55 vs the true 0.00): only CLBD is
-	// compared, so it must not appear in the mismatches.
+	// The CLBD claims 999.99 but the ledger folds to 100.00, and the
+	// OPBD claims 55.55 but the ledger folds to 0.00 at the window
+	// start — both are compared (LG-496), so the import must still
+	// succeed and report both gaps, the opening one first.
 	doc := camt052Doc("RPT-B", "IBAN:DE89370400440532013000",
 		[]string{
 			camt052Bal("OPBD", "55.55", "EUR", "CRDT", day),
@@ -281,15 +281,177 @@ func TestImportCAMT052BalanceMismatch(t *testing.T) {
 	if rep.Matched != 1 {
 		t.Fatalf("matched = %d, want 1", rep.Matched)
 	}
-	if len(rep.BalanceMismatches) != 1 {
-		t.Fatalf("balance mismatches = %+v, want exactly the CLBD gap", rep.BalanceMismatches)
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("balance mismatches = %+v, want exactly the OPBD gap then the CLBD gap", rep.BalanceMismatches)
 	}
-	m := rep.BalanceMismatches[0]
+	opbd := rep.BalanceMismatches[0]
+	if opbd.Currency != "EUR" || opbd.ReportedCents != 5555 || opbd.LedgerCents != 0 {
+		t.Errorf("OPBD mismatch = %+v, want EUR reported 5555 ledger 0", opbd)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !opbd.At.Equal(want) {
+		t.Errorf("OPBD mismatch At = %v, want %v (the window start)", opbd.At, want)
+	}
+	m := rep.BalanceMismatches[1]
 	if m.Currency != "EUR" || m.ReportedCents != 99999 || m.LedgerCents != 10000 {
-		t.Errorf("mismatch = %+v, want EUR reported 99999 ledger 10000", m)
+		t.Errorf("CLBD mismatch = %+v, want EUR reported 99999 ledger 10000", m)
 	}
 	if want := time.Date(2026, 10, 5, 14, 0, 0, 0, time.UTC); !m.At.Equal(want) {
-		t.Errorf("mismatch At = %v, want %v", m.At, want)
+		t.Errorf("CLBD mismatch At = %v, want %v", m.At, want)
+	}
+}
+
+// TestImportCAMT052OPBDAndCLBDConsistent (LG-496): when both the
+// OPBD and the CLBD agree with the ledger fold, the report carries
+// no balance mismatches at all.
+func TestImportCAMT052OPBDAndCLBDConsistent(t *testing.T) {
+	l := New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := AccountID("DE89370400440532013000")
+	mustPostOFX(t, l, "c-1", acct, "equity", 10000, "EUR", base)
+	day := base.Format("2006-01-02")
+	doc := camt052Doc("RPT-C", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		"        <Amt Ccy=\"EUR\">100.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>"+day+"</Dt></BookgDt>\n")
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (OPBD and CLBD both agree)", rep.BalanceMismatches)
+	}
+}
+
+// TestImportCAMT052OPBDMismatchOnly (LG-496): only the OPBD is wrong
+// — exactly one mismatch, stamped at the window start (Since).
+func TestImportCAMT052OPBDMismatchOnly(t *testing.T) {
+	l := New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := AccountID("DE89370400440532013000")
+	mustPostOFX(t, l, "o-1", acct, "equity", 10000, "EUR", base)
+	day := base.Format("2006-01-02")
+	doc := camt052Doc("RPT-O", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "55.55", "EUR", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		"        <Amt Ccy=\"EUR\">100.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>"+day+"</Dt></BookgDt>\n")
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("balance mismatches = %+v, want exactly the OPBD gap", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.Currency != "EUR" || m.ReportedCents != 5555 || m.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want EUR reported 5555 ledger 0", m)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v (the OPBD instant, Since)", m.At, want)
+	}
+}
+
+// TestImportCAMT052OPBDValueDatedLaterRow (LG-496): a journal row
+// posted after the OPBD instant does not fold into the opening
+// balance — only the row predating the window start counts.
+func TestImportCAMT052OPBDValueDatedLaterRow(t *testing.T) {
+	l := New()
+	acct := AccountID("DE89370400440532013000")
+	// Row A predates the window; row B lands inside it.
+	mustPostOFX(t, l, "v-a", acct, "equity", 3000, "EUR", time.Date(2026, 10, 4, 10, 0, 0, 0, time.UTC))
+	mustPostOFX(t, l, "v-b", acct, "equity", 7000, "EUR", time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))
+	doc := camt052Doc("RPT-V", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "30.00", "EUR", "CRDT", "2026-10-05"),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		"        <Amt Ccy=\"EUR\">30.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>2026-10-04</Dt></BookgDt>\n",
+		"        <Amt Ccy=\"EUR\">70.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>2026-10-05</Dt></BookgDt>\n")
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if rep.Matched != 2 {
+		t.Fatalf("matched = %d, want 2", rep.Matched)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (later row is not opening balance)", rep.BalanceMismatches)
+	}
+}
+
+// TestImportCAMT052OPBDDuplicate (LG-496): a re-import replays the
+// original report, OPBD mismatch included, marked Duplicate.
+func TestImportCAMT052OPBDDuplicate(t *testing.T) {
+	l := New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := AccountID("DE89370400440532013000")
+	mustPostOFX(t, l, "d-1", acct, "equity", 10000, "EUR", base)
+	day := base.Format("2006-01-02")
+	doc := camt052Doc("RPT-OD", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "55.55", "EUR", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		"        <Amt Ccy=\"EUR\">100.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>"+day+"</Dt></BookgDt>\n")
+	first, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("first ImportCAMT052: %v", err)
+	}
+	if len(first.BalanceMismatches) != 1 {
+		t.Fatalf("first balance mismatches = %+v, want exactly the OPBD gap", first.BalanceMismatches)
+	}
+	second, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("second ImportCAMT052: %v", err)
+	}
+	if !second.Duplicate {
+		t.Error("re-import must be marked duplicate")
+	}
+	if !reflect.DeepEqual(first.BalanceMismatches, second.BalanceMismatches) {
+		t.Errorf("duplicate mismatches = %+v, want the original %+v", second.BalanceMismatches, first.BalanceMismatches)
+	}
+}
+
+// TestImportCAMT052OPBDMultiCurrency (LG-496): the OPBD comparison
+// runs per currency — a wrong OPBD in EUR and one in USD report as
+// two mismatches, in document order, while agreeing CLBDs stay quiet.
+func TestImportCAMT052OPBDMultiCurrency(t *testing.T) {
+	l := New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := AccountID("DE89370400440532013000")
+	mustPostOFX(t, l, "mc-eur", acct, "equity", 10000, "EUR", base)
+	mustPostOFX(t, l, "mc-usd", acct, "equity", 5000, "USD", base)
+	day := base.Format("2006-01-02")
+	doc := camt052Doc("RPT-MC", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "55.55", "EUR", "CRDT", day),
+			camt052Bal("OPBD", "20.00", "USD", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+			camt052BalDtTm("CLBD", "50.00", "USD", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		"        <Amt Ccy=\"EUR\">100.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>"+day+"</Dt></BookgDt>\n",
+		"        <Amt Ccy=\"USD\">50.00</Amt>\n        <CdtDbtInd>CRDT</CdtDbtInd>\n        <BookgDt><Dt>"+day+"</Dt></BookgDt>\n")
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("balance mismatches = %+v, want the two OPBD gaps", rep.BalanceMismatches)
+	}
+	eur := rep.BalanceMismatches[0]
+	if eur.Currency != "EUR" || eur.ReportedCents != 5555 || eur.LedgerCents != 0 {
+		t.Errorf("mismatches[0] = %+v, want EUR reported 5555 ledger 0", eur)
+	}
+	usd := rep.BalanceMismatches[1]
+	if usd.Currency != "USD" || usd.ReportedCents != 2000 || usd.LedgerCents != 0 {
+		t.Errorf("mismatches[1] = %+v, want USD reported 2000 ledger 0", usd)
+	}
+	since := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+	if !eur.At.Equal(since) || !usd.At.Equal(since) {
+		t.Errorf("mismatch At = %v/%v, want both %v (Since)", eur.At, usd.At, since)
 	}
 }
 
