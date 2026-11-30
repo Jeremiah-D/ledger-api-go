@@ -121,6 +121,44 @@ func TestMT940ImportEndpoint_ImportsAndReturnsReport(t *testing.T) {
 	}
 }
 
+// A statement carrying :65: imports over HTTP (LG-497): 200,
+// the :61: line matched, and forward_available_balance_cents
+// echoes the :65: balance.
+func TestMT940ImportEndpoint_ForwardsForwardAvailableBalance(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+	acct := "acct1"
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"`+acct+`","credit_account":"equity","amount_cents":15000,"currency":"USD","memo":"seed","idempotency_key":"mt940-imp-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	today := time.Now().UTC()
+	vd := today.Format("060102")
+	mmdd := today.Format("0102")
+	closing := "C" + vd + "USD150,00"
+	doc := mt940ImportDoc("HTTP-940-FWD", acct, vd, mmdd, closing) + "\n:65:" + closing
+	raw, err := json.Marshal(map[string]string{"account": acct, "mt940": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/mt940/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /mt940/import: status=%d body=%v", code, body)
+	}
+	if n, _ := body["forward_available_balance_cents"].(float64); n != 15000 {
+		t.Errorf("forward_available_balance_cents = %v, want 15000", body["forward_available_balance_cents"])
+	}
+	if n, _ := body["available_balance_cents"].(float64); n != 15000 {
+		t.Errorf("available_balance_cents = %v, want 15000", body["available_balance_cents"])
+	}
+	if n, _ := body["matched"].(float64); n != 1 {
+		t.Errorf("matched = %v, want 1", body["matched"])
+	}
+}
+
 // A :61: line citing an outbound MT202 this ledger rendered
 // (LG-487) matches through HTTP: POST /exports/mt202 registers
 // the transfer, POST /mt940/import matches the statement line

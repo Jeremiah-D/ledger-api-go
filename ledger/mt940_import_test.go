@@ -23,8 +23,19 @@ func mt940Doc(ref, acct, opening, closing, avail string, bodyLines ...string) st
 	return strings.Join(lines, "\n")
 }
 
-// mt940Line renders one :61: body: YYMMDD value date, MMDD entry
-// date, D/C mark, 15d comma amount, NTRF, 16x reference.
+// mt940DocWithForward renders a minimal MT940 customer statement
+// with a :65: forward available balance after :64: (LG-497).
+func mt940DocWithForward(ref, acct, opening, closing, avail, fwd string, bodyLines ...string) string {
+	lines := []string{
+		":20:" + ref,
+		":25:" + acct,
+		":28C:1/1",
+		":60F:" + opening,
+	}
+	lines = append(lines, bodyLines...)
+	lines = append(lines, ":62F:"+closing, ":64:"+avail, ":65:"+fwd)
+	return strings.Join(lines, "\n")
+}
 func mt940Line(valueDate, entryDate, mark, amount, ref string) string {
 	return ":61:" + valueDate + entryDate + mark + amount + "NTRF//" + ref
 }
@@ -189,13 +200,101 @@ func TestParseMT940_AcceptsCRLF(t *testing.T) {
 	}
 }
 
-// MT940 carries no forward balance: a :65: field is outside the
-// field set and is refused, like any other unknown field.
+// A field outside the MT940 field set is refused, like any
+// other unknown field — :34F: is a floor-limit tag that belongs
+// to MT942, not MT940. (:65: used to be refused here; since
+// LG-497 it is a legal forward available balance.)
 func TestParseMT940_RejectsUnknownField(t *testing.T) {
-	doc := mt940Doc("FWD-1", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
-		mt940Line("261005", "1005", "C", "150,00", "mt940-e1")) + "\n:65:C261005USD150,00"
+	doc := mt940Doc("UNK-1", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1")) + "\n:34F:USD0,00"
 	if _, err := ParseMT940(doc); !errors.Is(err, ErrInvalidMT940) {
-		t.Errorf("ParseMT940 :65:: err = %v, want ErrInvalidMT940", err)
+		t.Errorf("ParseMT940 :34F:: err = %v, want ErrInvalidMT940", err)
+	}
+}
+
+// A :65: forward available balance that restates :62F: parses
+// and echoes through the import report (LG-497).
+func TestParseMT940_AcceptsForwardAvailableBalance(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+
+	doc := mt940DocWithForward("FWD-1", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	stmt, err := ParseMT940(doc)
+	if err != nil {
+		t.Fatalf("ParseMT940(:65:): %v", err)
+	}
+	if mt940Signed(stmt.ForwardAvailableBalance) != 15000 || stmt.ForwardAvailableBalance.Currency != "USD" {
+		t.Errorf(":65: = %+v, want +15000 USD", stmt.ForwardAvailableBalance)
+	}
+	if stmt.ForwardAvailableBalance.ValueDate != time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC) {
+		t.Errorf(":65: value date = %v, want 2026-10-05", stmt.ForwardAvailableBalance.ValueDate)
+	}
+
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940(:65:): %v", err)
+	}
+	if rep.ForwardAvailableBalanceCents != 15000 {
+		t.Errorf("report forward_available_balance_cents = %d, want 15000", rep.ForwardAvailableBalanceCents)
+	}
+	if rep.Matched != 1 || len(rep.BalanceMismatches) != 0 {
+		t.Errorf("matched = %d mismatches = %+v, want 1/none", rep.Matched, rep.BalanceMismatches)
+	}
+}
+
+// A :65: that does not restate :62F: is a 400.
+func TestParseMT940_RejectsForwardMismatch(t *testing.T) {
+	doc := mt940DocWithForward("FWD-2", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00", "C261005USD140,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	if _, err := ParseMT940(doc); !errors.Is(err, ErrInvalidMT940) {
+		t.Errorf("ParseMT940 :65: mismatch: err = %v, want ErrInvalidMT940", err)
+	}
+}
+
+// A statement without :65: parses exactly as before (LG-497):
+// the forward balance stays at its zero value and the report
+// echoes 0 — no :65: is not an error.
+func TestParseMT940_NoForwardBalanceIsZeroValue(t *testing.T) {
+	doc := mt940Doc("FWD-3", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	stmt, err := ParseMT940(doc)
+	if err != nil {
+		t.Fatalf("ParseMT940(no :65:): %v", err)
+	}
+	if stmt.ForwardAvailableBalance != (MT940Balance{}) {
+		t.Errorf(":65: absent: forward = %+v, want zero MT940Balance", stmt.ForwardAvailableBalance)
+	}
+	l := New()
+	mt940Seed(t, l)
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940(no :65:): %v", err)
+	}
+	if rep.ForwardAvailableBalanceCents != 0 {
+		t.Errorf("report forward_available_balance_cents = %d, want 0", rep.ForwardAvailableBalanceCents)
+	}
+}
+
+// :65: is repeatable (LG-497): the first one is kept, later ones
+// are consumed and checked — a second :65: with a different value
+// date does not move the stored balance, and a second :65: that
+// fails to restate :62F: is still refused.
+func TestParseMT940_RepeatedForwardBalanceKeepsFirst(t *testing.T) {
+	doc := mt940DocWithForward("FWD-4", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1")) + "\n:65:C261006USD150,00"
+	stmt, err := ParseMT940(doc)
+	if err != nil {
+		t.Fatalf("ParseMT940(repeated :65:): %v", err)
+	}
+	if stmt.ForwardAvailableBalance.ValueDate != time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC) {
+		t.Errorf("repeated :65:: value date = %v, want 2026-10-05 (first kept)", stmt.ForwardAvailableBalance.ValueDate)
+	}
+
+	bad := mt940DocWithForward("FWD-5", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1")) + "\n:65:C261006USD140,00"
+	if _, err := ParseMT940(bad); !errors.Is(err, ErrInvalidMT940) {
+		t.Errorf("ParseMT940 second :65: mismatch: err = %v, want ErrInvalidMT940", err)
 	}
 }
 

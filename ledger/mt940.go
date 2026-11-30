@@ -15,9 +15,12 @@ import (
 // downloader would produce: :20: (transaction reference), :25:
 // (account identification), :28C: (statement/sequence number), :60F:
 // (opening balance), one :61: + optional :86: per statement line,
-// :62F: (closing balance), and :64: (available balance, equal to the
+// :62F: (closing balance), :64: (available balance, equal to the
 // closing balance — the ledger has no intraday credit-line concept, so
-// the available balance is the honest closing balance).
+// the available balance is the honest closing balance), and :65:
+// (forward available balance, likewise restating :62F: — the ledger
+// has no forward-dated items either, so the forward balance is the
+// honest closing balance too).
 //
 // The export is read-only like ExportCAMT053 (LG-158) and GenerateStatement:
 // the scan holds the read lock from start to finish, bumps no version,
@@ -69,7 +72,7 @@ type MT940ExportOptions struct {
 	Currency    string
 }
 
-// MT940Balance is one balance tag (:60F:/:62F:/:64:): the C/D mark
+// MT940Balance is one balance tag (:60F:/:62F:/:64:/:65:): the C/D mark
 // carries the sign, the amount is absolute, in cents.
 type MT940Balance struct {
 	Credit      bool
@@ -81,11 +84,11 @@ type MT940Balance struct {
 // MT940Line is one :61: statement line plus its optional :86:
 // supplementary details.
 type MT940Line struct {
-	ValueDate    time.Time
-	EntryDate    time.Time
-	Credit       bool
-	AmountCents  int64
-	Reference    string // ≤16x after truncation
+	ValueDate     time.Time
+	EntryDate     time.Time
+	Credit        bool
+	AmountCents   int64
+	Reference     string // ≤16x after truncation
 	Supplementary string // :86: free text; empty omits the tag
 }
 
@@ -100,6 +103,12 @@ type MT940Statement struct {
 	Lines                 []MT940Line
 	ClosingBalance        MT940Balance
 	AvailableBalance      MT940Balance
+	// ForwardAvailableBalance is the :65: forward available
+	// balance: like :64: it restates :62F: exactly, because the
+	// ledger has no forward-dated items. It is the zero
+	// MT940Balance when the statement carries no :65: (ParseMT940
+	// treats :65: as optional).
+	ForwardAvailableBalance MT940Balance
 }
 
 // mt940Amount renders integer cents as an MT940 amount: the absolute
@@ -145,7 +154,7 @@ func mt940Truncate(s string, max int) string {
 	return string(runes[:max])
 }
 
-// mt940BalanceLine renders one balance tag (:60F:/:62F:/:64:).
+// mt940BalanceLine renders one balance tag (:60F:/:62F:/:64:/:65:).
 func mt940BalanceLine(tag string, b MT940Balance) (string, error) {
 	if b.ValueDate.IsZero() {
 		return "", fmt.Errorf("%w: balance %s missing value date", ErrInvalidMT940Export, tag)
@@ -188,7 +197,7 @@ func mt940LineOf(l MT940Line) ([]string, error) {
 
 // RenderMT940Statement renders s as an MT940 customer statement
 // message: :20:, :25:, :28C:, :60F:, one :61: (+ optional :86:) per
-// line, :62F:, :64:. Lines join with "\n"; there is no trailing
+// line, :62F:, :64:, :65:. Lines join with "\n"; there is no trailing
 // newline.
 //
 // The reconciliation invariant is re-derived here and fails loud: the
@@ -230,6 +239,12 @@ func RenderMT940Statement(s MT940Statement) (string, error) {
 	if signed(s.AvailableBalance.Credit, s.AvailableBalance.AmountCents) != got {
 		return "", fmt.Errorf("%w: available balance does not match closing balance", ErrInvalidMT940Export)
 	}
+	// Forward available must track the closing balance too: the
+	// ledger has no forward-dated items, so :65: repeats :62F:
+	// exactly, like :64:.
+	if signed(s.ForwardAvailableBalance.Credit, s.ForwardAvailableBalance.AmountCents) != got {
+		return "", fmt.Errorf("%w: forward available balance does not match closing balance", ErrInvalidMT940Export)
+	}
 
 	opening, err := mt940BalanceLine("60F", s.OpeningBalance)
 	if err != nil {
@@ -240,6 +255,10 @@ func RenderMT940Statement(s MT940Statement) (string, error) {
 		return "", err
 	}
 	available, err := mt940BalanceLine("64", s.AvailableBalance)
+	if err != nil {
+		return "", err
+	}
+	forward, err := mt940BalanceLine("65", s.ForwardAvailableBalance)
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +276,7 @@ func RenderMT940Statement(s MT940Statement) (string, error) {
 		}
 		lines = append(lines, rendered...)
 	}
-	lines = append(lines, closing, available)
+	lines = append(lines, closing, available, forward)
 	return strings.Join(lines, "\n"), nil
 }
 
@@ -390,13 +409,14 @@ func (l *Ledger) ExportMT940(opts MT940ExportOptions) (string, error) {
 	}
 
 	return RenderMT940Statement(MT940Statement{
-		TransactionReference:  stmtID,
-		AccountIdentification: acctID,
-		StatementNumber:       stmtID,
-		SequenceNumber:        seqID,
-		OpeningBalance:        balanceOf(openingCents, openingDate),
-		Lines:                 lines,
-		ClosingBalance:        balanceOf(closingCents, closingDate),
-		AvailableBalance:      balanceOf(closingCents, closingDate),
+		TransactionReference:    stmtID,
+		AccountIdentification:   acctID,
+		StatementNumber:         stmtID,
+		SequenceNumber:          seqID,
+		OpeningBalance:          balanceOf(openingCents, openingDate),
+		Lines:                   lines,
+		ClosingBalance:          balanceOf(closingCents, closingDate),
+		AvailableBalance:        balanceOf(closingCents, closingDate),
+		ForwardAvailableBalance: balanceOf(closingCents, closingDate),
 	})
 }

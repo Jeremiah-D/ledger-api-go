@@ -29,8 +29,8 @@ func TestExportMT940ExactFixture(t *testing.T) {
 
 	doc, err := l.ExportMT940(MT940ExportOptions{
 		Account: "acct1", StatementID: "1", SequenceID: "1",
-		Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Until: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+		Since:    time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Until:    time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
 		Currency: "USD",
 	})
 	if err != nil {
@@ -46,6 +46,7 @@ func TestExportMT940ExactFixture(t *testing.T) {
 		":61:2610021002D200,00NTRF//stmt-e2",
 		":62F:C261010USD800,00",
 		":64:C261010USD800,00",
+		":65:C261010USD800,00",
 	}, "\n")
 	if doc != want {
 		t.Fatalf("MT940 mismatch:\n got:\n%s\nwant:\n%s", doc, want)
@@ -74,9 +75,9 @@ func TestExportMT940OpeningReconciliation(t *testing.T) {
 	post("w-2", "bank", "acct1", 5000, time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC))
 
 	doc, err := l.ExportMT940(MT940ExportOptions{
-		Account: "acct1",
-		Since:   time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
-		Until:   time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+		Account:  "acct1",
+		Since:    time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Until:    time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
 		Currency: "USD",
 	})
 	if err != nil {
@@ -197,18 +198,20 @@ func TestRenderMT940StatementFailLoud(t *testing.T) {
 	base := MT940Statement{
 		TransactionReference: "1", AccountIdentification: "acct1",
 		StatementNumber: "1", SequenceNumber: "1",
-		OpeningBalance:   MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
-		ClosingBalance:   MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
-		AvailableBalance: MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
+		OpeningBalance:          MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
+		ClosingBalance:          MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
+		AvailableBalance:        MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
+		ForwardAvailableBalance: MT940Balance{Credit: true, ValueDate: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC), Currency: "USD", AmountCents: 10000},
 	}
 	line := MT940Line{
 		ValueDate: time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC),
-		Credit: true, AmountCents: 5000, Reference: "ref-1",
+		Credit:    true, AmountCents: 5000, Reference: "ref-1",
 	}
 	good := base
 	good.Lines = []MT940Line{line}
 	good.ClosingBalance.AmountCents = 15000
 	good.AvailableBalance.AmountCents = 15000
+	good.ForwardAvailableBalance.AmountCents = 15000
 	if _, err := RenderMT940Statement(good); err != nil {
 		t.Fatalf("valid statement rejected: %v", err)
 	}
@@ -219,6 +222,7 @@ func TestRenderMT940StatementFailLoud(t *testing.T) {
 		"missing reference":  func(s *MT940Statement) { s.Lines[0].Reference = " " },
 		"closing mismatch":   func(s *MT940Statement) { s.ClosingBalance.AmountCents = 99999 },
 		"available mismatch": func(s *MT940Statement) { s.AvailableBalance.AmountCents = 99999 },
+		"forward mismatch":   func(s *MT940Statement) { s.ForwardAvailableBalance.AmountCents = 99999 },
 	}
 	for name, mutate := range cases {
 		s := good
@@ -227,6 +231,70 @@ func TestRenderMT940StatementFailLoud(t *testing.T) {
 		if _, err := RenderMT940Statement(s); !errors.Is(err, ErrInvalidMT940Export) {
 			t.Fatalf("%s: expected ErrInvalidMT940Export, got %v", name, err)
 		}
+	}
+}
+
+// The export writes :65: (LG-497): the forward available
+// balance repeats :62F: byte for byte, like :64:.
+func TestExportMT940ForwardAvailableBalanceRepeatsClosing(t *testing.T) {
+	l := New()
+	if _, _, err := l.Post(JournalEntry{
+		ID: "fwd-e1", DebitAccount: "acct1", CreditAccount: "bank",
+		AmountCents: 100000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.Post(JournalEntry{
+		ID: "fwd-e2", DebitAccount: "bank", CreditAccount: "acct1",
+		AmountCents: 20000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := l.ExportMT940(MT940ExportOptions{
+		Account: "acct1", Currency: "USD",
+		Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Until: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(doc, "\n")
+	var closing, forward string
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, ":62F:") {
+			closing = ln
+		}
+		if strings.HasPrefix(ln, ":65:") {
+			forward = ln
+		}
+	}
+	if closing == "" || forward == "" {
+		t.Fatalf("missing :62F:/:65: in export:\n%s", doc)
+	}
+	if forward != ":65:"+closing[len(":62F:"):] {
+		t.Fatalf(":65: = %q, want :65: + %q (identical to :62F:)", forward, closing[len(":62F:"):])
+	}
+}
+
+// The renderer fails loud when the forward available balance
+// disagrees with the closing balance (LG-497).
+func TestRenderMT940StatementRejectsForwardMismatch(t *testing.T) {
+	day := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	bal := func(cents int64) MT940Balance {
+		return MT940Balance{Credit: true, ValueDate: day, Currency: "USD", AmountCents: cents}
+	}
+	stmt := MT940Statement{
+		TransactionReference: "1", AccountIdentification: "acct1",
+		StatementNumber: "1", SequenceNumber: "1",
+		OpeningBalance:          bal(10000),
+		ClosingBalance:          bal(10000),
+		AvailableBalance:        bal(10000),
+		ForwardAvailableBalance: bal(9999),
+	}
+	if _, err := RenderMT940Statement(stmt); !errors.Is(err, ErrInvalidMT940Export) {
+		t.Fatalf("forward mismatch: got %v, want ErrInvalidMT940Export", err)
 	}
 }
 

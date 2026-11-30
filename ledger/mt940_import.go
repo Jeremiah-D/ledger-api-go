@@ -39,8 +39,8 @@ import (
 //
 // ParseMT940 is the inverse of RenderMT940Statement by
 // construction: it accepts the bare tag block ExportMT940 renders
-// (:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:, no :65: —
-// MT940Statement carries no forward balance, unlike MT941), in
+// (:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64: [:65:],
+// :65: optional and repeatable — the first one is kept), in
 // canonical order. There is no {1:}/{2:}/{3:} envelope to check —
 // ExportMT940 renders none, so demanding one would fail the
 // round-trip the parser exists for. Within the block the parsing
@@ -126,21 +126,26 @@ type MT940LineMatch struct {
 // opening first. Duplicate is true when the report is a replay of an earlier
 // import of the same document (see ImportMT940).
 type MT940ImportReport struct {
-	DocumentSHA256        string                 `json:"document_sha256"`
-	Account               AccountID              `json:"account"`
-	TransactionReference  string                 `json:"transaction_reference"`
-	StatementNumber       string                 `json:"statement_number"`
-	SequenceNumber        string                 `json:"sequence_number"`
-	Currency              string                 `json:"currency"`
-	OpeningBalanceCents   int64                  `json:"opening_balance_cents"`
-	ClosingBalanceCents   int64                  `json:"closing_balance_cents"`
-	AvailableBalanceCents int64                  `json:"available_balance_cents"`
-	Lines                 []MT940LineMatch       `json:"lines"`
-	Matched               int                    `json:"matched"`
-	Mismatched            int                    `json:"mismatched"`
-	Unmatched             int                    `json:"unmatched"`
-	BalanceMismatches     []MT940BalanceMismatch `json:"balance_mismatches,omitempty"`
-	Duplicate             bool                   `json:"duplicate,omitempty"`
+	DocumentSHA256        string    `json:"document_sha256"`
+	Account               AccountID `json:"account"`
+	TransactionReference  string    `json:"transaction_reference"`
+	StatementNumber       string    `json:"statement_number"`
+	SequenceNumber        string    `json:"sequence_number"`
+	Currency              string    `json:"currency"`
+	OpeningBalanceCents   int64     `json:"opening_balance_cents"`
+	ClosingBalanceCents   int64     `json:"closing_balance_cents"`
+	AvailableBalanceCents int64     `json:"available_balance_cents"`
+	// ForwardAvailableBalanceCents is the :65: forward available
+	// balance as signed cents (LG-497). It is 0 when the statement
+	// carries no :65:, and it is never compared with the ledger —
+	// a forward balance names items not yet at value date.
+	ForwardAvailableBalanceCents int64                  `json:"forward_available_balance_cents"`
+	Lines                        []MT940LineMatch       `json:"lines"`
+	Matched                      int                    `json:"matched"`
+	Mismatched                   int                    `json:"mismatched"`
+	Unmatched                    int                    `json:"unmatched"`
+	BalanceMismatches            []MT940BalanceMismatch `json:"balance_mismatches,omitempty"`
+	Duplicate                    bool                   `json:"duplicate,omitempty"`
 }
 
 // mt940Signed folds a balance tag's C/D mark into signed cents: a
@@ -289,19 +294,26 @@ func mt940ParseLine(body string) (MT940Line, error) {
 // (account identification, 35x), :28C: (statement/sequence
 // number), :60F: (opening balance), one :61: (+ optional :86:)
 // per statement line, :62F: (closing balance), :64: (available
-// balance, restating :62F:). There is no :65: — MT940Statement
-// carries no forward balance, and a :65: field is refused like
-// any other out-of-block field. Parsing is strict: the field
-// order is canonical, every field value is validated, and
-// anything outside the field set is refused — a statement must
-// not lose content quietly. CRLF line endings are accepted; a
-// trailing newline after the last field is tolerated.
+// balance, restating :62F:). A :65: forward available balance
+// may follow :64: (LG-497): optional, repeatable — the first one
+// is kept — and, like :64:, it must restate :62F: (same signed
+// amount and same currency), because the ledger has no
+// forward-dated items. A :65: is parsed but never compared with
+// the ledger: a forward balance names items not yet at value
+// date, so the balanceAtTimeLocked fold does not apply to it.
+// The report carries it as ForwardAvailableBalanceCents for the
+// operator to see, and re-export renders it back. Parsing is
+// strict: the field order is canonical, every field value is
+// validated, and anything outside the field set is refused — a
+// statement must not lose content quietly. CRLF line endings are
+// accepted; a trailing newline after the last field is tolerated.
 //
 // The self-consistency checks mirror RenderMT940Statement: the
 // closing balance must equal opening + signed lines, and :64:
-// must restate :62F: (same signed amount and same currency). All
-// balance tags must name one currency — an MT940 statement is
-// single-currency. A statement that does not foot is never parsed.
+// (and :65: when present) must restate :62F: (same signed amount
+// and same currency). All balance tags must name one currency —
+// an MT940 statement is single-currency. A statement that does
+// not foot is never parsed.
 func ParseMT940(text string) (*MT940Statement, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("%w: empty document", ErrInvalidMT940)
@@ -428,7 +440,32 @@ func ParseMT940(text string) (*MT940Statement, error) {
 	}
 	stmt.AvailableBalance = avail
 
-	// Nothing may follow :64:.
+	// :65: — the forward available balance: optional, repeatable
+	// (LG-497). Each one present must restate :62F: exactly, same
+	// signed amount and same currency, like :64:; only the first
+	// is kept, the rest are consumed and checked, never stored.
+	// A statement without :65: leaves ForwardAvailableBalance at
+	// its zero value.
+	seenForward := false
+	for i < len(lines) && strings.HasPrefix(lines[i], ":65:") {
+		fwdBody, err := expect(":65:")
+		if err != nil {
+			return nil, err
+		}
+		fwd, err := mt940ParseBalance(fwdBody, ":65:")
+		if err != nil {
+			return nil, err
+		}
+		if mt940Signed(fwd) != mt940Signed(closing) || fwd.Currency != closing.Currency {
+			return nil, fmt.Errorf("%w: :65: does not restate :62F:", ErrInvalidMT940)
+		}
+		if !seenForward {
+			stmt.ForwardAvailableBalance = fwd
+			seenForward = true
+		}
+	}
+
+	// Nothing may follow :64: or the :65: block.
 	if i != len(lines) {
 		return nil, fmt.Errorf("%w: line %d: unexpected trailing content %q", ErrInvalidMT940, i+1, lines[i])
 	}
@@ -679,7 +716,12 @@ func (l *Ledger) ImportMT940(account AccountID, data []byte) (*MT940ImportReport
 		OpeningBalanceCents:   mt940Signed(stmt.OpeningBalance),
 		ClosingBalanceCents:   reported,
 		AvailableBalanceCents: mt940Signed(stmt.AvailableBalance),
-		Lines:                 []MT940LineMatch{},
+		// The :65: forward balance is echoed, never compared
+		// with the ledger (LG-497): it names items not yet at
+		// value date, so the balanceAtTimeLocked fold does not
+		// apply to it. Zero when the statement carries no :65:.
+		ForwardAvailableBalanceCents: mt940Signed(stmt.ForwardAvailableBalance),
+		Lines:                        []MT940LineMatch{},
 	}
 	for _, line := range stmt.Lines {
 		m := l.mt940MatchLineLocked(account, stmt.ClosingBalance.Currency, line)

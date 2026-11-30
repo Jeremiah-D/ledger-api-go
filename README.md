@@ -9613,7 +9613,8 @@ The tag block a bank's statement downloader would produce — `:20:`
 (transaction reference), `:25:` (account identification), `:28C:`
 (statement/sequence number), `:60F:` (opening balance), one `:61:`
 (+ optional `:86:` supplementary) per statement line, `:62F:`
-(closing balance), `:64:` (available balance) — from the account's
+(closing balance), `:64:` (available balance), `:65:` (forward
+available balance) — from the account's
 effective journal rows. The same document is available over HTTP:
 `GET /exports/mt940?account=<id>&currency=USD&since=<RFC3339>&until=<RFC3339>&statement_id=2026-10&sequence_id=1`
 renders it — `account` and `currency` are required,
@@ -9652,9 +9653,10 @@ Semantics:
 - **Account naming** — `:25:` names the external identifier mapped
   under the `mt940` system when one exists (usually the IBAN; see
   `SetExternalMapping`), else the internal account ID.
-- `:64:` repeats `:62F:` exactly: the ledger has no intraday
-  credit-line concept, so the available balance is the honest
-  closing balance.
+- `:64:` and `:65:` repeat `:62F:` exactly: the ledger has no
+  intraday credit-line concept and no forward-dated items, so the
+  available and forward available balances are the honest closing
+  balance.
 
 ### SWIFT MT940 statement import (Go: `ledger.ImportMT940`)
 
@@ -9680,10 +9682,13 @@ The `:62F:` closing balance is compared with the ledger balance folded at the en
 `:60F:` opening balance is compared with the ledger balance folded at the start of its value date (LG-493), so
 a break before the window is pinned to the opening instant; the two mismatches are told apart by `at`. The
 parser is the strict inverse of `RenderMT940Statement` — the
-bare tag block `:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:`
-in canonical order, CRLF tolerated, no `:65:` (an MT940 statement
-carries no forward balance) — and a statement that does not foot
-(closing != opening + signed lines) or whose `:64:` does not
+bare tag block `:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:
+[:65:]` in canonical order, CRLF tolerated (`:65:` is the
+forward available balance, optional and repeatable — the first
+one is kept — and it is echoed in the report as
+`forward_available_balance_cents`, never compared with the
+ledger) — and a statement that does not foot
+(closing != opening + signed lines) or whose `:64:` / `:65:` does not
 restate `:62F:` is refused with a 400; a statement for an unknown
 account is a 422. The import is a draft, not a posting: nothing is
 booked, nothing is adjusted, the journal version does not move.
