@@ -9338,6 +9338,11 @@ Semantics:
   converts.
 - **Matching** — same rule as OFX: effective rows only, same currency,
   equal `|amount|`, `CreatedAt` within ±24h of the booking date.
+- **Balances** — every `Bal` snapshot the statement carries (`OPBD`
+  opening, `CLBD` closing; one pair per currency) is compared with
+  the ledger balance folded at the same instant, and any disagreement
+  lands in `balance_mismatches` (reported only, never fail-closed);
+  a statement without `Bal` blocks imports exactly as before.
 - **Idempotency** — the ledger keeps every import report keyed by the
   document's SHA-256; a re-upload returns the original report with
   `duplicate:true`. The registry survives disaster-recovery snapshots.

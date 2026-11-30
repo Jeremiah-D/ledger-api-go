@@ -21,7 +21,8 @@ import (
 // reads back — Stmt/Id, Acct/Id/Othr/Id, Amt+Ccy, CdtDbtInd,
 // BookgDt/DtTm (UTC, full RFC 3339 so the instant survives),
 // Refs/EndToEndId, and the remittance text — so
-// ParseCAMT053(ExportCAMT053(...)) returns the same transactions. The
+// ParseCAMT053(ExportCAMT053(...)).Transactions returns the same
+// transactions. The
 // export is read-only like GenerateStatement: no journal rows, no hash
 // chain, no version bump.
 //
@@ -170,7 +171,7 @@ type camt053xRmtInf struct {
 // Every transaction needs a currency, a direction, and a booking date;
 // the amount is emitted absolute with the direction in CdtDbtInd. The
 // document round-trips through ParseCAMT053: parsing the output
-// returns transactions equal to the input (PostedAt normalized to
+// returns a statement whose Transactions equal the input (PostedAt normalized to
 // UTC). Fail-loud on anything that would not survive the round trip.
 func RenderCAMT053Statement(accountID, stmtID, msgID string, txns []CAMT053Transaction) ([]byte, error) {
 	if strings.TrimSpace(stmtID) == "" {

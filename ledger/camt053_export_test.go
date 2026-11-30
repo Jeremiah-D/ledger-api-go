@@ -31,8 +31,8 @@ func TestCAMT053ExportRenderRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-parse of own export: %v", err)
 	}
-	if !reflect.DeepEqual(back, txns) {
-		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", back, txns)
+	if !reflect.DeepEqual(back.Transactions, txns) {
+		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", back.Transactions, txns)
 	}
 	// MsgId default: empty msgID falls back to the statement ID.
 	doc2, err := RenderCAMT053Statement("acct", "STMT-9", "", txns[:1])
@@ -63,10 +63,11 @@ func TestCAMT053ExportFromLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txns, err := ParseCAMT053(doc)
+	stmt, err := ParseCAMT053(doc)
 	if err != nil {
 		t.Fatalf("re-parse: %v", err)
 	}
+	txns := stmt.Transactions
 	if len(txns) != 3 {
 		t.Fatalf("got %d transactions, want 3", len(txns))
 	}
@@ -98,10 +99,11 @@ func TestCAMT053ExportFromLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txnsUSD, err := ParseCAMT053(docUSD)
+	stmtUSD, err := ParseCAMT053(docUSD)
 	if err != nil {
 		t.Fatal(err)
 	}
+	txnsUSD := stmtUSD.Transactions
 	if len(txnsUSD) != 2 {
 		t.Fatalf("currency filter: got %d, want 2", len(txnsUSD))
 	}
@@ -110,10 +112,11 @@ func TestCAMT053ExportFromLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txnsW, err := ParseCAMT053(docW)
+	stmtW, err := ParseCAMT053(docW)
 	if err != nil {
 		t.Fatal(err)
 	}
+	txnsW := stmtW.Transactions
 	if len(txnsW) != 1 || txnsW[0].EndToEndID != "key-x2" {
 		t.Fatalf("window filter: %+v", txnsW)
 	}
@@ -188,10 +191,11 @@ func TestCAMT053ExportExternalMapping(t *testing.T) {
 	if !strings.Contains(string(doc), "DE89370400440532013000</Id>") {
 		t.Fatalf("export does not name the mapped account ID:\n%s", doc)
 	}
-	txns, err := ParseCAMT053(doc)
+	stmt, err := ParseCAMT053(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
+	txns := stmt.Transactions
 	if txns[0].Account != "DE89370400440532013000" {
 		t.Fatalf("parsed account: %q", txns[0].Account)
 	}
@@ -211,10 +215,11 @@ func TestCAMT053ExportSkipsPendingReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	txns, err := ParseCAMT053(doc)
+	stmt, err := ParseCAMT053(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
+	txns := stmt.Transactions
 	if len(txns) != 1 || txns[0].AmountCents != 1000 {
 		t.Fatalf("pending-review row leaked into export: %+v", txns)
 	}
