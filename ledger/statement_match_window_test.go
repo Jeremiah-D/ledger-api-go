@@ -303,11 +303,11 @@ func TestStatementMatchWindowGovernsMatchStatement(t *testing.T) {
 	})
 	doc := statementMatchDoc(base.Add(48*time.Hour).Format("20060102150405"),
 		[5]string{"fit-1", "CREDIT", "150.00", "payroll oct", "PAY-1042"})
-	txns, err := ParseOFX([]byte(doc))
+	stmt, err := ParseOFX([]byte(doc))
 	if err != nil {
 		t.Fatalf("ParseOFX: %v", err)
 	}
-	line := NewStatementLineFromOFX(txns[0], "docsha-1")
+	line := NewStatementLineFromOFX(stmt.Transactions[0], "docsha-1")
 	rep, err := l.MatchStatement("cash", []StatementLine{line}, StatementMatchOptions{})
 	if err != nil {
 		t.Fatalf("MatchStatement: %v", err)

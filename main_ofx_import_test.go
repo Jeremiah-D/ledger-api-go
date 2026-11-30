@@ -60,6 +60,69 @@ NEWFILEUID:NONE
 `
 }
 
+// ofxImportDocWithBalance renders the same statement as
+// ofxImportDoc with a LEDGERBAL block claiming balAmt at dtasof.
+func ofxImportDocWithBalance(posted, balAmt, dtasof string) string {
+	doc := ofxImportDoc(posted)
+	return strings.Replace(doc, "</BANKTRANLIST>\n</STMTRS>",
+		"</BANKTRANLIST>\n<LEDGERBAL>\n<BALAMT>"+balAmt+"\n<DTASOF>"+dtasof+"\n</LEDGERBAL>\n</STMTRS>", 1)
+}
+
+// TestOFXImportEndpointLedgerBalanceMismatch (LG-494): the full HTTP
+// flow — a LEDGERBAL that disagrees with the ledger lands in
+// balance_mismatches with its DTASOF as `at`, and the import still
+// returns 200.
+func TestOFXImportEndpointLedgerBalanceMismatch(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"cash","credit_account":"equity","amount_cents":15000,"currency":"USD","memo":"seed","idempotency_key":"ofx-imp-bal-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	posted := time.Now().UTC().Format("20060102150405")
+	dtasof := time.Now().UTC().Add(time.Hour).Format("20060102150405")
+	importBody := func(doc string) string {
+		raw, err := json.Marshal(map[string]string{"account": "cash", "ofx": doc})
+		if err != nil {
+			t.Fatalf("marshal import body: %v", err)
+		}
+		return string(raw)
+	}
+	code, body := postJSON(t, srv.URL+"/ofx/import", importBody(ofxImportDocWithBalance(posted, "100.00", dtasof)))
+	if code != http.StatusOK {
+		t.Fatalf("POST /ofx/import: status=%d body=%v", code, body)
+	}
+	mismatches, _ := body["balance_mismatches"].([]any)
+	if len(mismatches) != 1 {
+		t.Fatalf("balance_mismatches = %v, want exactly 1", body["balance_mismatches"])
+	}
+	m, _ := mismatches[0].(map[string]any)
+	if n, _ := m["reported_cents"].(float64); n != 10000 {
+		t.Errorf("reported_cents = %v, want 10000 (BALAMT 100.00)", m["reported_cents"])
+	}
+	if n, _ := m["ledger_cents"].(float64); n != 15000 {
+		t.Errorf("ledger_cents = %v, want 15000 (the seeded row)", m["ledger_cents"])
+	}
+	if cur, _ := m["currency"].(string); cur != "USD" {
+		t.Errorf("currency = %q, want USD", cur)
+	}
+	at, _ := m["at"].(string)
+	wantAt, err := time.Parse("20060102150405", dtasof)
+	if err != nil {
+		t.Fatalf("parse dtasof: %v", err)
+	}
+	gotAt, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		t.Fatalf("parse mismatch at %q: %v", at, err)
+	}
+	if !gotAt.Equal(wantAt) {
+		t.Errorf("at = %v, want DTASOF %v", gotAt, wantAt)
+	}
+}
+
 // TestOFXImportEndpointUsesLiveMatchWindow pins that the HTTP
 // importer — which calls ImportOFX with empty options — reads the
 // live default window (LG-394): a statement line 48h from the

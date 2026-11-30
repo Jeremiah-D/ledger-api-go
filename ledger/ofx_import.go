@@ -65,6 +65,41 @@ type OFXTransaction struct {
 	Ref         string       `json:"ref,omitempty"`
 }
 
+// OFXLedgerBalance is one statement segment's LEDGERBAL: the
+// balance the bank (or this ledger's own export) claims the account
+// held in the segment's currency at DTASOF. ReportedCents is the
+// signed BALAMT — positive when the account held money, negative
+// when overdrawn — and AsOf is the DTASOF instant. A segment
+// without a LEDGERBAL block has no entry here.
+type OFXLedgerBalance struct {
+	Account       AccountID `json:"account"`
+	Currency      string    `json:"currency"`
+	ReportedCents int64     `json:"reported_cents"`
+	AsOf          time.Time `json:"as_of"`
+}
+
+// OFXStatement is one parsed OFX 2.x statement document: every
+// STMTTRN line across its segments, plus each segment's LEDGERBAL
+// when the document carries one. Segments stay in document order,
+// so a multi-segment document's balances line up with its lines.
+type OFXStatement struct {
+	Transactions   []OFXTransaction   `json:"transactions"`
+	LedgerBalances []OFXLedgerBalance `json:"ledger_balances,omitempty"`
+}
+
+// OFXBalanceMismatch is one LEDGERBAL that disagrees with the
+// ledger: the balance the statement claims (ReportedCents) against
+// the balance the journal folds at the same instant (LedgerCents).
+// At names that instant — the segment's DTASOF — so balances from
+// several segments are told apart. Reported-only: the import never
+// adjusts the books to close the gap.
+type OFXBalanceMismatch struct {
+	Currency      string    `json:"currency"`
+	ReportedCents int64     `json:"reported_cents"`
+	LedgerCents   int64     `json:"ledger_cents"`
+	At            time.Time `json:"at"`
+}
+
 // DraftEntry is the pre-posting form of a statement line: the OFX side
 // of the money movement, without a booked counterparty. The account
 // named by the statement occupies its leg (debit for inflows, credit
@@ -130,14 +165,18 @@ type OFXImportItem struct {
 // OFXImportReport is the full pre-posting report for one imported
 // statement. Duplicate is true when the report is a replay of an
 // earlier import of the same document (see ImportOFX).
+// BalanceMismatches names the LEDGERBAL balances that disagreed with
+// the ledger at import time, in document order — one per segment
+// whose BALAMT differs from the journal folded at its DTASOF.
 type OFXImportReport struct {
-	DocumentSHA256 string          `json:"document_sha256"`
-	Account        AccountID      `json:"account"`
-	Items          []OFXImportItem `json:"items"`
-	Matched        int             `json:"matched"`
-	Mismatched     int             `json:"mismatched"`
-	Unmatched      int             `json:"unmatched"`
-	Duplicate      bool            `json:"duplicate"`
+	DocumentSHA256    string               `json:"document_sha256"`
+	Account           AccountID            `json:"account"`
+	Items             []OFXImportItem      `json:"items"`
+	Matched           int                  `json:"matched"`
+	Mismatched        int                  `json:"mismatched"`
+	Unmatched         int                  `json:"unmatched"`
+	BalanceMismatches []OFXBalanceMismatch `json:"balance_mismatches,omitempty"`
+	Duplicate         bool                 `json:"duplicate"`
 }
 
 // OFXImportOptions tunes ImportOFX. MatchWindow is the ± window around
@@ -304,6 +343,17 @@ type ofxRawTxn struct {
 	ref      string
 }
 
+// ofxRawBalance accumulates one LEDGERBAL's raw fields (BALAMT +
+// DTASOF); like ofxRawTxn it parses to typed values once the block
+// closes, so a single bad field fails the whole document instead of
+// half-importing it. A second LEDGERBAL in the same segment replaces
+// the first — the wire format carries one per segment, and the last
+// one wins rather than failing the statement over a duplicate block.
+type ofxRawBalance struct {
+	balAmt string
+	dtAsOf string
+}
+
 // parseOFXAmount converts a decimal amount string ("-1.05", "150.00",
 // "100", ".5") to integer cents with no floats. The sign is preserved.
 // More than two fraction digits round half away from zero; anything
@@ -412,30 +462,37 @@ func ofxDirectionOf(trnType string, signedCents int64) OFXDirection {
 
 // ParseOFX parses an OFX 2.x statement document (SGML or XML body
 // style, with or without the SGML header block) into its statement
-// lines. It is the inverse of ExportOFX: a document the exporter wrote
-// parses back to the same FITIDs, directions, and amounts.
+// lines and per-segment LEDGERBAL balances. It is the inverse of
+// ExportOFX: a document the exporter wrote parses back to the same
+// FITIDs, directions, and amounts — and to the LEDGERBAL the
+// exporter wrote (BALAMT + DTASOF, one per STMTTRNRS segment).
 //
 // Per statement segment it collects CURDEF and ACCTID; per STMTTRN it
-// collects TRNTYPE, DTPOSTED, TRNAMT, FITID, MEMO, and REFNUM. A
-// transaction missing FITID, TRNAMT, or DTPOSTED — or carrying a value
-// that does not parse — makes the whole document invalid (a statement
-// the reader cannot fully understand must not half-import). A document
-// with no statement lines at all is likewise invalid: there is nothing
-// to import.
-func ParseOFX(data []byte) ([]OFXTransaction, error) {
+// collects TRNTYPE, DTPOSTED, TRNAMT, FITID, MEMO, and REFNUM; per
+// LEDGERBAL block it collects BALAMT and DTASOF. A transaction
+// missing FITID, TRNAMT, or DTPOSTED — or carrying a value that does
+// not parse — makes the whole document invalid (a statement the
+// reader cannot fully understand must not half-import), and so does
+// a LEDGERBAL missing BALAMT or DTASOF or carrying a value that
+// does not parse. A document with no statement lines at all is
+// likewise invalid: there is nothing to import. A document without
+// any LEDGERBAL parses fine — LedgerBalances is simply empty.
+func ParseOFX(data []byte) (*OFXStatement, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("%w: empty document", ErrInvalidOFX)
 	}
 	toks := tokenizeOFXBody(stripOFXHeader(data))
 
 	type segment struct {
-		account  AccountID
-		currency string
-		raw      []ofxRawTxn
+		account   AccountID
+		currency  string
+		raw       []ofxRawTxn
+		ledgerBal *ofxRawBalance
 	}
 	var segments []segment
 	var cur *segment
 	var txn *ofxRawTxn
+	var bal *ofxRawBalance
 
 	for _, tk := range toks {
 		switch tk.tag {
@@ -445,8 +502,9 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 			segments = append(segments, segment{})
 			cur = &segments[len(segments)-1]
 			txn = nil
+			bal = nil
 		case "/STMTTRNRS":
-			cur, txn = nil, nil
+			cur, txn, bal = nil, nil, nil
 		case "STMTTRN":
 			if cur == nil {
 				return nil, fmt.Errorf("%w: STMTTRN outside a statement", ErrInvalidOFX)
@@ -458,6 +516,23 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 			txn = &cur.raw[len(cur.raw)-1]
 		case "/STMTTRN":
 			txn = nil
+		case "/BANKTRANLIST":
+			// The transaction list is over: in SGML style the
+			// last STMTTRN was never closed, so clear it here —
+			// anything after the list (LEDGERBAL, ...) is
+			// statement-level, not a transaction field.
+			txn = nil
+		case "LEDGERBAL":
+			if cur != nil {
+				// A LEDGERBAL block ends any open STMTTRN too
+				// (a document that omits </BANKTRANLIST>): it
+				// can only appear after the transaction list.
+				txn = nil
+				cur.ledgerBal = &ofxRawBalance{}
+				bal = cur.ledgerBal
+			}
+		case "/LEDGERBAL":
+			bal = nil
 		default:
 			if txn != nil {
 				switch tk.tag {
@@ -474,6 +549,13 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 				case "REFNUM":
 					txn.ref = tk.content
 				}
+			} else if bal != nil {
+				switch tk.tag {
+				case "BALAMT":
+					bal.balAmt = tk.content
+				case "DTASOF":
+					bal.dtAsOf = tk.content
+				}
 			} else if cur != nil {
 				switch tk.tag {
 				case "CURDEF":
@@ -485,7 +567,7 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 		}
 	}
 
-	var out []OFXTransaction
+	stmt := &OFXStatement{}
 	for _, seg := range segments {
 		if seg.currency == "" {
 			return nil, fmt.Errorf("%w: statement segment without CURDEF", ErrInvalidOFX)
@@ -493,6 +575,28 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 		currency, err := normalizeCurrency(seg.currency)
 		if err != nil {
 			return nil, fmt.Errorf("%w: bad CURDEF %q", ErrInvalidOFX, seg.currency)
+		}
+		if seg.ledgerBal != nil {
+			if seg.ledgerBal.balAmt == "" {
+				return nil, fmt.Errorf("%w: LEDGERBAL without BALAMT", ErrInvalidOFX)
+			}
+			if seg.ledgerBal.dtAsOf == "" {
+				return nil, fmt.Errorf("%w: LEDGERBAL without DTASOF", ErrInvalidOFX)
+			}
+			signed, err := parseOFXAmount(seg.ledgerBal.balAmt)
+			if err != nil {
+				return nil, fmt.Errorf("%w: bad BALAMT %q", ErrInvalidOFX, seg.ledgerBal.balAmt)
+			}
+			asOf, err := parseOFXDate(seg.ledgerBal.dtAsOf)
+			if err != nil {
+				return nil, fmt.Errorf("%w: bad DTASOF %q", ErrInvalidOFX, seg.ledgerBal.dtAsOf)
+			}
+			stmt.LedgerBalances = append(stmt.LedgerBalances, OFXLedgerBalance{
+				Account:       seg.account,
+				Currency:      currency,
+				ReportedCents: signed,
+				AsOf:          asOf,
+			})
 		}
 		for _, r := range seg.raw {
 			if r.fitID == "" {
@@ -511,7 +615,7 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 			if amount < 0 {
 				amount = -amount
 			}
-			out = append(out, OFXTransaction{
+			stmt.Transactions = append(stmt.Transactions, OFXTransaction{
 				Account:     seg.account,
 				Currency:    currency,
 				FITID:       r.fitID,
@@ -523,10 +627,10 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 			})
 		}
 	}
-	if len(out) == 0 {
+	if len(stmt.Transactions) == 0 {
 		return nil, fmt.Errorf("%w: no statement transactions found", ErrInvalidOFX)
 	}
-	return out, nil
+	return stmt, nil
 }
 
 // ImportOFX imports an OFX statement as a pre-posting report for
@@ -542,6 +646,21 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 // falls within ±MatchWindow of the line's DTPOSTED. Exactly one
 // candidate is matched; several is mismatched; none is unmatched.
 //
+// Balances: every segment's LEDGERBAL is compared with the ledger
+// balance folded at its DTASOF — the same fold ExportOFX writes, in
+// the segment's own currency, so a multi-currency statement compares
+// each segment separately. A disagreement lands in
+// BalanceMismatches and never fails the import: line-level matching
+// only proves line-level agreement, and a bank closing balance that
+// disagrees with the ledger at the same instant means a row outside
+// the window was missed or cancelling line errors hide inside it —
+// the comparison pins the break to the closing cumulative value
+// instead of leaving triage to guesswork. A segment without a
+// LEDGERBAL is skipped, and a row posted after DTASOF never counts
+// toward the closing fold. The outbound MT202 adjustment (LG-491)
+// does not apply here: the OFX fold is the plain journal fold the
+// exporter writes, with no value date on the export record.
+//
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns the
 // original report with Duplicate set — a re-uploaded statement never
@@ -549,18 +668,26 @@ func ParseOFX(data []byte) ([]OFXTransaction, error) {
 //
 // A statement naming a different account than the import target is an
 // error: importing another account's statement into this one would
-// corrupt the reconciliation.
+// corrupt the reconciliation. The check covers the statement lines
+// and every LEDGERBAL segment, so a segment with no lines cannot
+// smuggle another account's balance into the report.
 func (l *Ledger) ImportOFX(account AccountID, data []byte, opts OFXImportOptions) (*OFXImportReport, error) {
 	if account == "" {
 		return nil, ErrEmptyAccountID
 	}
-	txns, err := ParseOFX(data)
+	stmt, err := ParseOFX(data)
 	if err != nil {
 		return nil, err
 	}
+	txns := stmt.Transactions
 	for _, t := range txns {
 		if t.Account != account {
 			return nil, fmt.Errorf("%w: statement names account %q, import targets %q", ErrInvalidOFX, t.Account, account)
+		}
+	}
+	for _, b := range stmt.LedgerBalances {
+		if b.Account != account {
+			return nil, fmt.Errorf("%w: statement names account %q, import targets %q", ErrInvalidOFX, b.Account, account)
 		}
 	}
 	sum := sha256.Sum256(data)
@@ -604,8 +731,27 @@ func (l *Ledger) ImportOFX(account AccountID, data []byte, opts OFXImportOptions
 		report.Items = append(report.Items, item)
 	}
 
+	// LEDGERBAL: each segment's claimed closing balance against the
+	// ledger folded at its DTASOF, in the segment's own currency.
+	// A disagreement is reported, never fail-closed — the report is
+	// evidence, not a booking. A row posted after DTASOF never
+	// counts: balanceAtTimeLocked folds CreatedAt strictly before
+	// the instant, so the closing fold sees only the statement
+	// window's rows.
+	for _, b := range stmt.LedgerBalances {
+		if got := l.balanceAtTimeLocked(account, b.Currency, b.AsOf); got != b.ReportedCents {
+			report.BalanceMismatches = append(report.BalanceMismatches, OFXBalanceMismatch{
+				Currency:      b.Currency,
+				ReportedCents: b.ReportedCents,
+				LedgerCents:   got,
+				At:            b.AsOf,
+			})
+		}
+	}
+
 	stored := *report
 	stored.Items = append([]OFXImportItem(nil), report.Items...)
+	stored.BalanceMismatches = append([]OFXBalanceMismatch(nil), report.BalanceMismatches...)
 	if l.ofxImports == nil {
 		l.ofxImports = make(map[string]*OFXImportReport)
 	}

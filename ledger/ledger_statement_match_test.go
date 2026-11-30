@@ -71,10 +71,11 @@ func TestStatementMatchExactSuccess(t *testing.T) {
 
 	doc := statementMatchDoc("20261016120000",
 		[5]string{"fit-1", "CREDIT", "150.00", "payroll oct", "PAY-1042"})
-	txns, err := ParseOFX([]byte(doc))
+	stmt, err := ParseOFX([]byte(doc))
 	if err != nil {
 		t.Fatalf("ParseOFX: %v", err)
 	}
+	txns := stmt.Transactions
 	if len(txns) != 1 {
 		t.Fatalf("parsed %d transactions, want 1", len(txns))
 	}

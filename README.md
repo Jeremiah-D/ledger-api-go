@@ -9286,6 +9286,15 @@ Semantics, stated so operators can trust them:
   always imports with empty options, follows the revised default;
   an explicit per-import window still wins). Exactly one candidate is
   `matched`; several is `mismatched`; none is `unmatched`.
+- **Closing balance** — every segment's `LEDGERBAL` is compared with
+  the ledger folded at its `DTASOF`, in the segment's own currency
+  (a multi-currency statement compares each segment separately), and
+  a disagreement lands in `balance_mismatches` (`reported_cents` vs
+  `ledger_cents`, `at` the `DTASOF`) — never fail-closed, and a row
+  posted after `DTASOF` never counts toward the fold. Line-level
+  matching only proves line-level agreement; the closing balance
+  pins the break to the cumulative value. A segment without a
+  `LEDGERBAL` imports exactly as before.
 - **Idempotency** — the ledger keeps every import report keyed by the
   document's SHA-256. Re-importing the same document returns the
   original report with `duplicate:true`; a re-uploaded statement never
