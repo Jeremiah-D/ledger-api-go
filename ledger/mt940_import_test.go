@@ -715,3 +715,181 @@ func TestImportMT940ExportBalanceJournalWinsCountsOnce(t *testing.T) {
 		t.Errorf("balance mismatches = %+v, want none (the journal row counts once)", rep.BalanceMismatches)
 	}
 }
+
+// A :60F: that agrees with the ledger fold before its value date
+// adds no mismatch: the opening (150,00, seeded the day before
+// the opening value date) and the closing both foot (LG-493).
+func TestImportMT940OpeningBalanceAgrees(t *testing.T) {
+	l := New()
+	post := func(id, debit, credit string, cents int64, at time.Time) {
+		if _, _, err := l.Post(JournalEntry{
+			ID: id, DebitAccount: AccountID(debit), CreditAccount: AccountID(credit),
+			AmountCents: cents, Currency: "USD", CreatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 150,00 before the opening day folds into the :60F:; 50,00
+	// on the opening day is a line, not opening.
+	post("open-e0", "acct1", "bank", 15000, time.Date(2026, 10, 4, 10, 0, 0, 0, time.UTC))
+	post("open-e1", "acct1", "bank", 5000, time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC))
+	doc := mt940Doc("OPEN-OK-1", "acct1", "C261005USD150,00", "C261005USD200,00", "C261005USD200,00",
+		mt940Line("261005", "1005", "C", "50,00", "open-e1"))
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+	if rep.OpeningBalanceCents != 15000 {
+		t.Errorf("opening = %d, want 15000", rep.OpeningBalanceCents)
+	}
+}
+
+// Only the :60F: disagrees: the bank reports the opening 200,00
+// high and a :61: D line over-recorded in the same direction
+// (250,00 against a 50,00 journal row) compensates by the same
+// amount, so the document still foots and the :62F: still agrees
+// with the ledger — the single mismatch pins the break to the
+// opening instant (LG-493).
+func TestImportMT940OpeningBalanceMismatchOnly(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+	if _, _, err := l.Post(JournalEntry{
+		ID: "fee-e1", DebitAccount: "bank", CreditAccount: "acct1",
+		AmountCents: 5000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Opening 200,00 on 2026-10-05, but the ledger folds 0 before
+	// that day (both seed rows post at 10:00 on the day itself);
+	// the D line claims 250,00 against the 50,00 journal row, so
+	// :62F: 100,00 agrees (150,00 − 50,00).
+	doc := mt940Doc("OPEN-MISM-1", "acct1", "C261005USD200,00", "C261005USD100,00", "C261005USD100,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"),
+		mt940Line("261005", "1005", "D", "250,00", "fee-e1"))
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("mismatches = %+v, want 1", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.Currency != "USD" || m.ReportedCents != 20000 || m.LedgerCents != 0 {
+		t.Errorf("mismatch = %+v, want USD/20000/0", m)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v", m.At, want)
+	}
+}
+
+// Both balances disagree: the opening mismatch is listed first,
+// and the two are told apart by At (LG-493).
+func TestImportMT940OpeningAndClosingBalanceMismatch(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+	doc := mt940Doc("OPEN-CLOSE-1", "acct1", "C261005USD200,00", "C261005USD350,00", "C261005USD350,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("mismatches = %+v, want 2", rep.BalanceMismatches)
+	}
+	opening, closing := rep.BalanceMismatches[0], rep.BalanceMismatches[1]
+	if opening.ReportedCents != 20000 || opening.LedgerCents != 0 {
+		t.Errorf("opening mismatch = %+v, want 20000/0", opening)
+	}
+	if want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC); !opening.At.Equal(want) {
+		t.Errorf("opening At = %v, want %v", opening.At, want)
+	}
+	if closing.ReportedCents != 35000 || closing.LedgerCents != 15000 {
+		t.Errorf("closing mismatch = %+v, want 35000/15000", closing)
+	}
+	if want := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC); !closing.At.Equal(want) {
+		t.Errorf("closing At = %v, want %v", closing.At, want)
+	}
+}
+
+// A row dated on the opening value date counts as a line, not as
+// opening: the seed posts at 10:00 on 2026-10-05, the :60F: of
+// 0,00 on that day agrees with the fold before it (LG-493).
+func TestImportMT940OpeningBalanceSameDayRowNotOpening(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+	doc := mt940Doc("OPEN-DAY-1", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+}
+
+// A :60F: in USD against a :62F: in EUR is a 400 at the parse
+// layer — the opening comparison never sees it (LG-493).
+func TestParseMT940RejectsOpeningClosingCurrencyMismatch(t *testing.T) {
+	doc := mt940Doc("CCY-1", "acct1", "C261005USD0,00", "C261005EUR150,00", "C261005EUR150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	if _, err := ParseMT940(doc); !errors.Is(err, ErrInvalidMT940) {
+		t.Errorf("ParseMT940 currency mismatch: err = %v, want ErrInvalidMT940", err)
+	}
+}
+
+// Re-importing a document with an opening mismatch returns the
+// stored report — the opening mismatch included — with Duplicate
+// set (LG-493).
+func TestImportMT940OpeningMismatchIdempotentReplay(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+	if _, _, err := l.Post(JournalEntry{
+		ID: "fee-e1", DebitAccount: "bank", CreditAccount: "acct1",
+		AmountCents: 5000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc := mt940Doc("OPEN-IDEM-1", "acct1", "C261005USD200,00", "C261005USD100,00", "C261005USD100,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"),
+		mt940Line("261005", "1005", "D", "250,00", "fee-e1"))
+	first, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("first ImportMT940: %v", err)
+	}
+	if first.Duplicate || len(first.BalanceMismatches) != 1 {
+		t.Fatalf("first import: duplicate=%v mismatches=%+v, want false/1", first.Duplicate, first.BalanceMismatches)
+	}
+	second, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("second ImportMT940: %v", err)
+	}
+	if !second.Duplicate {
+		t.Errorf("second import: duplicate = false, want true")
+	}
+	if len(second.BalanceMismatches) != 1 || second.BalanceMismatches[0] != first.BalanceMismatches[0] {
+		t.Errorf("replay mismatches = %+v, want %+v", second.BalanceMismatches, first.BalanceMismatches)
+	}
+}
+
+// The outbound MT202 adjustment (LG-491) counts into the :62F:
+// fold only: a matched export line leaves the :60F: comparison
+// untouched — the opening still folds the journal only (LG-493).
+func TestImportMT940ExportBalanceOpeningUnaffected(t *testing.T) {
+	l := mt940ExportLedger(t)
+	if _, err := l.ExportMT202Registered(mt202Sample(), "ledger-operator"); err != nil {
+		t.Fatalf("ExportMT202Registered: %v", err)
+	}
+	rep, err := l.ImportMT940("acct1", []byte(mt940ExportDoc("STMT-EXOPEN", "D", "2500,00", "D261005USD2500,00")))
+	if err != nil {
+		t.Fatalf("ImportMT940: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (opening 0,00 folds 0; the matched export line counts into the :62F: fold only)", rep.BalanceMismatches)
+	}
+}

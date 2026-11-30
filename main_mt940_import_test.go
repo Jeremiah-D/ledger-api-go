@@ -38,11 +38,13 @@ func TestMT940ImportEndpoint_ImportsAndReturnsReport(t *testing.T) {
 		t.Fatalf("post e1: status=%d", code)
 	}
 
-	// The closing day is tomorrow, after the seeded entry, so the
-	// ledger balance at the end of that day is the seeded 150,00.
-	tomorrow := time.Now().UTC().Add(24 * time.Hour)
-	vd := tomorrow.Format("060102")
-	mmdd := tomorrow.Format("0102")
+	// The statement day is today, after the seeded entry (posted
+	// after midnight UTC), so the :60F: of 0,00 agrees with the
+	// fold before the day began and the ledger balance at the end
+	// of that day is the seeded 150,00 (LG-493).
+	today := time.Now().UTC()
+	vd := today.Format("060102")
+	mmdd := today.Format("0102")
 	closing := "C" + vd + "USD150,00"
 	importBody := func(doc string) string {
 		raw, err := json.Marshal(map[string]string{"account": acct, "mt940": doc})
@@ -231,5 +233,59 @@ func TestMT940ImportEndpoint_ExportBalanceReconciles(t *testing.T) {
 	}
 	if _, hasMismatch := body["balance_mismatches"]; hasMismatch {
 		t.Errorf("balance_mismatches present = %v, want absent (the matched export line counts into the :62F: fold)", body["balance_mismatches"])
+	}
+}
+
+// The :60F: opening balance is compared through HTTP too (LG-493):
+// the first balance_mismatch is the opening one, at the opening
+// value date, ahead of the :62F: mismatch.
+func TestMT940ImportEndpoint_OpeningBalanceMismatch(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+	acct := "acct1"
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"`+acct+`","credit_account":"equity","amount_cents":15000,"currency":"USD","memo":"seed","idempotency_key":"mt940-open-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	// The opening day is tomorrow, after the seeded entry, so the
+	// ledger folds 150,00 before it — the bank's :60F: of 200,00
+	// disagrees, while the :62F: of 350,00 disagrees too.
+	tomorrow := time.Now().UTC().Add(24 * time.Hour)
+	vd := tomorrow.Format("060102")
+	mmdd := tomorrow.Format("0102")
+	doc := strings.Join([]string{
+		":20:HTTP-940-OPEN",
+		":25:" + acct,
+		":28C:1/1",
+		":60F:C" + vd + "USD200,00",
+		":61:" + vd + mmdd + "C150,00NTRF//mt940-open-e1",
+		":62F:C" + vd + "USD350,00",
+		":64:C" + vd + "USD350,00",
+	}, "\n")
+	raw, err := json.Marshal(map[string]string{"account": acct, "mt940": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/mt940/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /mt940/import: status=%d body=%v", code, body)
+	}
+	mms, _ := body["balance_mismatches"].([]any)
+	if len(mms) != 2 {
+		t.Fatalf("balance_mismatches = %v, want 2", body["balance_mismatches"])
+	}
+	opening, _ := mms[0].(map[string]any)
+	if n, _ := opening["reported_cents"].(float64); n != 20000 {
+		t.Errorf("opening reported_cents = %v, want 20000", opening["reported_cents"])
+	}
+	if n, _ := opening["ledger_cents"].(float64); n != 15000 {
+		t.Errorf("opening ledger_cents = %v, want 15000", opening["ledger_cents"])
+	}
+	wantAt := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	if at, _ := opening["at"].(string); at != wantAt {
+		t.Errorf("opening at = %q, want %q", at, wantAt)
 	}
 }

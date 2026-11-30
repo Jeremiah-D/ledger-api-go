@@ -18,12 +18,15 @@ import (
 // reference — or, when no journal row carries it, against an
 // outbound MT202 this ledger rendered (LG-487) — and the :62F:
 // closing balance is compared with the ledger balance folded at
-// the end of the closing day.
+// the end of the closing day. The :60F: opening balance is
+// compared too (LG-493), with the ledger balance folded at the
+// start of its value date, so a break before the window shows up
+// at the opening instant instead of being blamed on the window.
 //
 // Like the camt.052 import (LG-408) and the MT941 import (LG-444),
 // this is deliberately a draft, not a posting: it writes no journal
 // rows, enters no hash chain, and bumps no version. A :61: line that
-// disagrees with its journal row, or a :62F: that disagrees with the
+// disagrees with its journal row, or a :60F: / :62F: that disagrees with the
 // ledger balance, is reported, never fail-closed — the import is
 // evidence, not a booking — and the ledger is never adjusted to
 // close the gap. Duplicate imports of the same document are
@@ -73,11 +76,13 @@ var ErrInvalidMT940 = errors.New("ledger: invalid MT940 document")
 // layer maps it to 422.
 var ErrMT940UnknownAccount = errors.New("ledger: mt940 inbound: account is unknown")
 
-// MT940BalanceMismatch is one :62F: closing balance that disagrees
-// with the ledger: the balance the statement claims
-// (ReportedCents) against the balance the journal folds at the end
-// of the closing day (LedgerCents). Reported-only: the import
-// never adjusts the books to close the gap.
+// MT940BalanceMismatch is one :60F: opening or :62F: closing balance that
+// disagrees with the ledger: the balance the statement claims
+// (ReportedCents) against the balance the journal folds at the
+// comparison instant (LedgerCents). At names that instant — the
+// opening value date for a :60F:, the start of the day after the
+// closing date for a :62F: — so the two are told apart.
+// Reported-only: the import never adjusts the books to close the gap.
 type MT940BalanceMismatch struct {
 	Currency      string    `json:"currency"`
 	ReportedCents int64     `json:"reported_cents"`
@@ -117,8 +122,8 @@ type MT940LineMatch struct {
 // positive, debit negative — the C/D mark folded in), so the report
 // reads without re-deriving the marks. LineMatches carries every
 // :61: line with its match outcome; BalanceMismatches names the
-// :62F: balance that disagreed with the ledger at import time.
-// Duplicate is true when the report is a replay of an earlier
+// :60F: / :62F: balances that disagreed with the ledger at import time,
+// opening first. Duplicate is true when the report is a replay of an earlier
 // import of the same document (see ImportMT940).
 type MT940ImportReport struct {
 	DocumentSHA256        string                 `json:"document_sha256"`
@@ -599,11 +604,12 @@ func (l *Ledger) mt940MatchLineLocked(account AccountID, currency string, line M
 // pre-posting reconciliation report for account: it parses the
 // document, resolves the :25: account (which must be the import
 // target), matches every :61: line against the journal by its
-// reference, and compares the :62F: closing balance — :64:
-// restates it by construction — with the ledger balance folded at
-// the end of the closing day. Nothing is posted, no hash chain is
-// entered, and the journal version does not move — the report is a
-// draft for the operator to review.
+// reference, compares the :60F: opening balance with the ledger
+// balance folded at the start of its value date, and compares the
+// :62F: closing balance — :64: restates it by construction — with
+// the ledger balance folded at the end of the closing day. Nothing
+// is posted, no hash chain is entered, and the journal version does
+// not move — the report is a draft for the operator to review.
 //
 // Line matches: a line whose reference names no journaled row is
 // unmatched — unless it names an outbound MT202 this ledger
@@ -612,8 +618,10 @@ func (l *Ledger) mt940MatchLineLocked(account AccountID, currency string, line M
 // empty, ExportReference carrying the :20:); one whose row (or
 // export) disagrees on amount or direction is mismatched, with
 // both sides in the report. Neither fails the import — the report
-// is evidence, not a booking. Balances: a :62F: that disagrees
-// with the ledger lands in BalanceMismatches and never fails the
+// is evidence, not a booking. Balances: a :60F: that disagrees
+// with the ledger folded at the start of its value date, or a
+// :62F: that disagrees with the ledger folded at the end of the
+// closing day, lands in BalanceMismatches and never fails the
 // import — the balance fold reads the journal, less each line
 // matched to an outbound MT202 (LG-491), so a fully matched
 // statement reconciles.
@@ -684,6 +692,21 @@ func (l *Ledger) ImportMT940(account AccountID, data []byte) (*MT940ImportReport
 			report.Unmatched++
 		}
 		report.Lines = append(report.Lines, m)
+	}
+	// :60F: is the opening balance at the start of its value date:
+	// compare it with the ledger balance folded before that
+	// instant, so every row dated on the opening day counts as a
+	// line, not as opening. A disagreement is reported, never
+	// fail-closed. The outbound MT202 adjustment (LG-491) applies
+	// to the :62F: fold only — the export record carries no value
+	// date, so nothing about it can touch the opening instant.
+	if got := l.balanceAtTimeLocked(account, stmt.ClosingBalance.Currency, stmt.OpeningBalance.ValueDate); got != mt940Signed(stmt.OpeningBalance) {
+		report.BalanceMismatches = append(report.BalanceMismatches, MT940BalanceMismatch{
+			Currency:      stmt.ClosingBalance.Currency,
+			ReportedCents: mt940Signed(stmt.OpeningBalance),
+			LedgerCents:   got,
+			At:            stmt.OpeningBalance.ValueDate,
+		})
 	}
 	// :62F: is the closing balance at the end of its value date:
 	// compare it with the ledger balance folded at the start of

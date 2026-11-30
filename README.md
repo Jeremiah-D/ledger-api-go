@@ -9662,6 +9662,8 @@ the stored report). The `:62F:` comparison folds the journal,
 less each line matched to an outbound MT202 (LG-491), so a fully
 matched statement leaves `balance_mismatches` empty.
 The `:62F:` closing balance is compared with the ledger balance folded at the end of the closing day. The
+`:60F:` opening balance is compared with the ledger balance folded at the start of its value date (LG-493), so
+a break before the window is pinned to the opening instant; the two mismatches are told apart by `at`. The
 parser is the strict inverse of `RenderMT940Statement` — the
 bare tag block `:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:`
 in canonical order, CRLF tolerated, no `:65:` (an MT940 statement
@@ -9672,7 +9674,7 @@ account is a 422. The import is a draft, not a posting: nothing is
 booked, nothing is adjusted, the journal version does not move.
 Line and balance disagreements are reported in the report
 (`matched` / `mismatched` / `unmatched` per line,
-`balance_mismatches` for `:62F:`), never fail-closed. Re-importing
+`balance_mismatches` for `:60F:` / `:62F:`), never fail-closed. Re-importing
 the same document returns the original report with
 `duplicate: true` (SHA-256 dedup). A successful first import emits
 one `mt940_import_received` audit event (actor `ImportMT940`) —
