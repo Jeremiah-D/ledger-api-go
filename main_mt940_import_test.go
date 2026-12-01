@@ -159,6 +159,42 @@ func TestMT940ImportEndpoint_ForwardsForwardAvailableBalance(t *testing.T) {
 	}
 }
 
+// A statement carrying :21: imports over HTTP (LG-500): 200,
+// the :61: line matched, and related_reference echoes the :21:
+// value.
+func TestMT940ImportEndpoint_EchoesRelatedReference(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+	acct := "acct1"
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"`+acct+`","credit_account":"equity","amount_cents":15000,"currency":"USD","memo":"seed","idempotency_key":"mt940-imp-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	today := time.Now().UTC()
+	vd := today.Format("060102")
+	mmdd := today.Format("0102")
+	closing := "C" + vd + "USD150,00"
+	doc := mt940ImportDoc("HTTP-940-REL", acct, vd, mmdd, closing)
+	doc = strings.Replace(doc, "\n:25:", "\n:21:REL-940-HTTP\n:25:", 1)
+	raw, err := json.Marshal(map[string]string{"account": acct, "mt940": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/mt940/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /mt940/import: status=%d body=%v", code, body)
+	}
+	if body["related_reference"] != "REL-940-HTTP" {
+		t.Errorf("related_reference = %v, want REL-940-HTTP", body["related_reference"])
+	}
+	if n, _ := body["matched"].(float64); n != 1 {
+		t.Errorf("matched = %v, want 1", body["matched"])
+	}
+}
+
 // A :61: line citing an outbound MT202 this ledger rendered
 // (LG-487) matches through HTTP: POST /exports/mt202 registers
 // the transfer, POST /mt940/import matches the statement line

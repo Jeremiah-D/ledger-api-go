@@ -9619,7 +9619,8 @@ Semantics:
 ### SWIFT MT940 statement export (Go: `ledger.ExportMT940`)
 
 The tag block a bank's statement downloader would produce — `:20:`
-(transaction reference), `:25:` (account identification), `:28C:`
+(transaction reference), `:21:` (related reference, optional —
+LG-500), `:25:` (account identification), `:28C:`
 (statement/sequence number), `:60F:` (opening balance), one `:61:`
 (+ optional `:86:` supplementary) per statement line, `:62F:`
 (closing balance), `:64:` (available balance), `:65:` (forward
@@ -9666,6 +9667,12 @@ Semantics:
   intraday credit-line concept and no forward-dated items, so the
   available and forward available balances are the honest closing
   balance.
+- `:21:` is the optional related reference (LG-500): the reference
+  of the statement this one relates to — the bank's prior
+  statement, or the request it answers. Pass it as
+  `RelatedReference` in `MT940ExportOptions`; empty omits the tag,
+  a value over `16x` or outside the `x` character set fails loud,
+  like `:20:`.
 
 ### SWIFT MT940 statement import (Go: `ledger.ImportMT940`)
 
@@ -9691,8 +9698,10 @@ The `:62F:` closing balance is compared with the ledger balance folded at the en
 `:60F:` opening balance is compared with the ledger balance folded at the start of its value date (LG-493), so
 a break before the window is pinned to the opening instant; the two mismatches are told apart by `at`. The
 parser is the strict inverse of `RenderMT940Statement` — the
-bare tag block `:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64:
-[:65:]` in canonical order, CRLF tolerated (`:65:` is the
+bare tag block `:20: [:21:] :25: :28C: :60F: (:61: [:86:])* :62F: :64:
+[:65:]` in canonical order, CRLF tolerated (`:21:` is the
+related reference, optional and validated like `:20:`, echoed in
+the report as `related_reference`; `:65:` is the
 forward available balance, optional and repeatable — the first
 one is kept — and it is echoed in the report as
 `forward_available_balance_cents`, never compared with the

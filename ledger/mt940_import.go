@@ -39,8 +39,10 @@ import (
 //
 // ParseMT940 is the inverse of RenderMT940Statement by
 // construction: it accepts the bare tag block ExportMT940 renders
-// (:20: :25: :28C: :60F: (:61: [:86:])* :62F: :64: [:65:],
-// :65: optional and repeatable — the first one is kept), in
+// (:20: [:21:] :25: :28C: :60F: (:61: [:86:])* :62F: :64: [:65:],
+// :21: optional (LG-500) — the related reference of the statement
+// this one relates to, validated like :20: (mt202Reference, 16x/X)
+// and stored verbatim; :65: optional and repeatable — the first one is kept), in
 // canonical order. There is no {1:}/{2:}/{3:} envelope to check —
 // ExportMT940 renders none, so demanding one would fail the
 // round-trip the parser exists for. Within the block the parsing
@@ -61,7 +63,7 @@ import (
 
 // ErrInvalidMT940 is returned by ParseMT940 and ImportMT940 when
 // the input is not a readable MT940 statement: empty input, a field
-// out of order or outside the field set, a malformed :20:/:25:/
+// out of order or outside the field set, a malformed :20:/:21:/:25:/
 // :28C: value, a :61: line with a bad date, mark, amount, or
 // reference, a balance tag with a bad mark, date, currency, or
 // amount, balance tags in mixed currencies, a :64: that does not
@@ -126,15 +128,19 @@ type MT940LineMatch struct {
 // opening first. Duplicate is true when the report is a replay of an earlier
 // import of the same document (see ImportMT940).
 type MT940ImportReport struct {
-	DocumentSHA256        string    `json:"document_sha256"`
-	Account               AccountID `json:"account"`
-	TransactionReference  string    `json:"transaction_reference"`
-	StatementNumber       string    `json:"statement_number"`
-	SequenceNumber        string    `json:"sequence_number"`
-	Currency              string    `json:"currency"`
-	OpeningBalanceCents   int64     `json:"opening_balance_cents"`
-	ClosingBalanceCents   int64     `json:"closing_balance_cents"`
-	AvailableBalanceCents int64     `json:"available_balance_cents"`
+	DocumentSHA256       string    `json:"document_sha256"`
+	Account              AccountID `json:"account"`
+	TransactionReference string    `json:"transaction_reference"`
+	// RelatedReference is the :21: related reference (LG-500),
+	// echoed from the statement. Empty — and omitted from the
+	// JSON — when the statement carries no :21:.
+	RelatedReference      string `json:"related_reference,omitempty"`
+	StatementNumber       string `json:"statement_number"`
+	SequenceNumber        string `json:"sequence_number"`
+	Currency              string `json:"currency"`
+	OpeningBalanceCents   int64  `json:"opening_balance_cents"`
+	ClosingBalanceCents   int64  `json:"closing_balance_cents"`
+	AvailableBalanceCents int64  `json:"available_balance_cents"`
 	// ForwardAvailableBalanceCents is the :65: forward available
 	// balance as signed cents (LG-497). It is 0 when the statement
 	// carries no :65:, and it is never compared with the ledger —
@@ -290,7 +296,8 @@ func mt940ParseLine(body string) (MT940Line, error) {
 
 // ParseMT940 parses a SWIFT FIN MT940 customer statement message
 // into its document model. It is the inverse of
-// RenderMT940Statement: :20: (transaction reference, 16x), :25:
+// RenderMT940Statement: :20: (transaction reference, 16x), :21:
+// (related reference, optional, LG-500), :25:
 // (account identification, 35x), :28C: (statement/sequence
 // number), :60F: (opening balance), one :61: (+ optional :86:)
 // per statement line, :62F: (closing balance), :64: (available
@@ -350,6 +357,23 @@ func ParseMT940(text string) (*MT940Statement, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMT940, err)
 	}
 	stmt.TransactionReference = ref
+
+	// :21: — the related reference, optional (LG-500): the
+	// reference of the statement this one relates to. It sits
+	// right after :20: and nowhere else — a :21: after :25:
+	// is refused below, when :28C: is expected. Validated
+	// like :20: (mt202Reference, 16x/X) and stored verbatim;
+	// absent when the bank sent none.
+	if i < len(lines) && strings.HasPrefix(lines[i], ":21:") {
+		rel, err := expect(":21:")
+		if err != nil {
+			return nil, err
+		}
+		if err := mt202Reference(rel, ":21:"); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidMT940, err)
+		}
+		stmt.RelatedReference = rel
+	}
 
 	// :25: — the account identification, 35x.
 	acct, err := expect(":25:")
@@ -710,6 +734,7 @@ func (l *Ledger) ImportMT940(account AccountID, data []byte) (*MT940ImportReport
 		DocumentSHA256:        key,
 		Account:               account,
 		TransactionReference:  stmt.TransactionReference,
+		RelatedReference:      stmt.RelatedReference,
 		StatementNumber:       stmt.StatementNumber,
 		SequenceNumber:        stmt.SequenceNumber,
 		Currency:              stmt.ClosingBalance.Currency,

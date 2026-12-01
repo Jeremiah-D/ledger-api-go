@@ -12,7 +12,9 @@ import (
 //
 // ExportMT940 renders one account's effective journal rows as a SWIFT
 // MT940 customer statement message — the tag block the bank's statement
-// downloader would produce: :20: (transaction reference), :25:
+// downloader would produce: :20: (transaction reference), :21:
+// (related reference, optional — the reference of the statement
+// this one relates to, LG-500), :25:
 // (account identification), :28C: (statement/sequence number), :60F:
 // (opening balance), one :61: + optional :86: per statement line,
 // :62F: (closing balance), :64: (available balance, equal to the
@@ -60,16 +62,22 @@ var ErrInvalidMT940Export = errors.New("ledger: invalid MT940 export options")
 //
 // Account is required. Currency is required: an MT940 statement is
 // single-currency, and every balance tag names its currency. StatementID
-// and SequenceID default to "1". Since/Until bound the exported lines
+// and SequenceID default to "1". RelatedReference is the optional
+// :21: related reference (LG-500): the reference of the statement
+// this one relates to — the bank's prior statement, or the request
+// it answers. Empty omits the tag; a non-empty value is validated
+// like :20: (mt202Reference, 16x/X) and fails loud when invalid.
+// Since/Until bound the exported lines
 // (half-open [Since, Until); zero means unbounded). Lines are the
 // account's effective journal rows in (CreatedAt, ID) order.
 type MT940ExportOptions struct {
-	Account     AccountID
-	StatementID string
-	SequenceID  string
-	Since       time.Time
-	Until       time.Time
-	Currency    string
+	Account          AccountID
+	StatementID      string
+	SequenceID       string
+	RelatedReference string
+	Since            time.Time
+	Until            time.Time
+	Currency         string
 }
 
 // MT940Balance is one balance tag (:60F:/:62F:/:64:/:65:): the C/D mark
@@ -95,7 +103,12 @@ type MT940Line struct {
 // MT940Statement is the export document model: header tags, the lines,
 // and the reconciled closing balances.
 type MT940Statement struct {
-	TransactionReference  string
+	TransactionReference string
+	// RelatedReference is the :21: related reference (LG-500):
+	// the reference of the statement this one relates to. Empty
+	// when the statement carries no :21: (ParseMT940 treats
+	// :21: as optional).
+	RelatedReference      string
 	AccountIdentification string
 	StatementNumber       string
 	SequenceNumber        string
@@ -196,9 +209,14 @@ func mt940LineOf(l MT940Line) ([]string, error) {
 }
 
 // RenderMT940Statement renders s as an MT940 customer statement
-// message: :20:, :25:, :28C:, :60F:, one :61: (+ optional :86:) per
+// message: :20:, optional :21: (LG-500, omitted when
+// RelatedReference is empty), :25:, :28C:, :60F:, one :61: (+ optional :86:) per
 // line, :62F:, :64:, :65:. Lines join with "\n"; there is no trailing
 // newline.
+//
+// A non-empty :21: is validated like :20: (mt202Reference, 16x/X)
+// and fails loud when invalid — a related reference the bank
+// cannot parse is not a statement to ship.
 //
 // The reconciliation invariant is re-derived here and fails loud: the
 // closing balance must equal opening + signed sum of the lines. A
@@ -263,12 +281,26 @@ func RenderMT940Statement(s MT940Statement) (string, error) {
 		return "", err
 	}
 
+	// :21: is optional (LG-500): written right after :20: when
+	// present, validated like :20: (mt202Reference, 16x/X).
+	rel := strings.TrimSpace(s.RelatedReference)
+	if rel != "" {
+		if err := mt202Reference(rel, ":21:"); err != nil {
+			return "", fmt.Errorf("%w: :21: related reference: %v", ErrInvalidMT940Export, err)
+		}
+	}
+
 	lines := []string{
 		":20:" + mt940Truncate(strings.TrimSpace(s.TransactionReference), 16),
-		":25:" + mt940Truncate(strings.TrimSpace(s.AccountIdentification), 35),
-		":28C:" + strings.TrimSpace(s.StatementNumber) + "/" + strings.TrimSpace(s.SequenceNumber),
-		opening,
 	}
+	if rel != "" {
+		lines = append(lines, ":21:"+rel)
+	}
+	lines = append(lines,
+		":25:"+mt940Truncate(strings.TrimSpace(s.AccountIdentification), 35),
+		":28C:"+strings.TrimSpace(s.StatementNumber)+"/"+strings.TrimSpace(s.SequenceNumber),
+		opening,
+	)
 	for _, l := range s.Lines {
 		rendered, err := mt940LineOf(l)
 		if err != nil {
@@ -410,6 +442,7 @@ func (l *Ledger) ExportMT940(opts MT940ExportOptions) (string, error) {
 
 	return RenderMT940Statement(MT940Statement{
 		TransactionReference:    stmtID,
+		RelatedReference:        strings.TrimSpace(opts.RelatedReference),
 		AccountIdentification:   acctID,
 		StatementNumber:         stmtID,
 		SequenceNumber:          seqID,

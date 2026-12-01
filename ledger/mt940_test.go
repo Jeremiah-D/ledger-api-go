@@ -223,6 +223,9 @@ func TestRenderMT940StatementFailLoud(t *testing.T) {
 		"closing mismatch":   func(s *MT940Statement) { s.ClosingBalance.AmountCents = 99999 },
 		"available mismatch": func(s *MT940Statement) { s.AvailableBalance.AmountCents = 99999 },
 		"forward mismatch":   func(s *MT940Statement) { s.ForwardAvailableBalance.AmountCents = 99999 },
+		"related reference too long": func(s *MT940Statement) {
+			s.RelatedReference = "12345678901234567"
+		},
 	}
 	for name, mutate := range cases {
 		s := good
@@ -230,6 +233,57 @@ func TestRenderMT940StatementFailLoud(t *testing.T) {
 		mutate(&s)
 		if _, err := RenderMT940Statement(s); !errors.Is(err, ErrInvalidMT940Export) {
 			t.Fatalf("%s: expected ErrInvalidMT940Export, got %v", name, err)
+		}
+	}
+}
+
+// The export writes :21: (LG-500): the related reference sits
+// right after :20:, ahead of :25:.
+func TestExportMT940RelatedReferenceWritten(t *testing.T) {
+	l := New()
+	if _, _, err := l.Post(JournalEntry{
+		ID: "rel-e1", DebitAccount: "acct1", CreditAccount: "bank",
+		AmountCents: 100000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := l.ExportMT940(MT940ExportOptions{
+		Account: "acct1", Currency: "USD", RelatedReference: "REL-940-1",
+		Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Until: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(doc, "\n")
+	if len(lines) < 3 || lines[0] != ":20:1" || lines[1] != ":21:REL-940-1" || lines[2] != ":25:acct1" {
+		t.Fatalf(":21: misplaced in export:\n%s", doc)
+	}
+}
+
+// The export omits :21: when no related reference is given (LG-500):
+// the tag block is exactly the pre-LG-500 shape.
+func TestExportMT940OmitsRelatedReferenceWhenEmpty(t *testing.T) {
+	l := New()
+	if _, _, err := l.Post(JournalEntry{
+		ID: "rel-e2", DebitAccount: "acct1", CreditAccount: "bank",
+		AmountCents: 100000, Currency: "USD",
+		CreatedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := l.ExportMT940(MT940ExportOptions{
+		Account: "acct1", Currency: "USD",
+		Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		Until: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(ln, ":21:") {
+			t.Fatalf("unexpected :21: in export:\n%s", doc)
 		}
 	}
 }

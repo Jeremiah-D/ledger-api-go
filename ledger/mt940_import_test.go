@@ -36,6 +36,21 @@ func mt940DocWithForward(ref, acct, opening, closing, avail, fwd string, bodyLin
 	lines = append(lines, ":62F:"+closing, ":64:"+avail, ":65:"+fwd)
 	return strings.Join(lines, "\n")
 }
+
+// mt940DocWithRelated renders a minimal MT940 customer statement
+// with a :21: related reference after :20: (LG-500).
+func mt940DocWithRelated(ref, rel, acct, opening, closing, avail string, bodyLines ...string) string {
+	lines := []string{
+		":20:" + ref,
+		":21:" + rel,
+		":25:" + acct,
+		":28C:1/1",
+		":60F:" + opening,
+	}
+	lines = append(lines, bodyLines...)
+	lines = append(lines, ":62F:"+closing, ":64:"+avail)
+	return strings.Join(lines, "\n")
+}
 func mt940Line(valueDate, entryDate, mark, amount, ref string) string {
 	return ":61:" + valueDate + entryDate + mark + amount + "NTRF//" + ref
 }
@@ -295,6 +310,92 @@ func TestParseMT940_RepeatedForwardBalanceKeepsFirst(t *testing.T) {
 		mt940Line("261005", "1005", "C", "150,00", "mt940-e1")) + "\n:65:C261006USD140,00"
 	if _, err := ParseMT940(bad); !errors.Is(err, ErrInvalidMT940) {
 		t.Errorf("ParseMT940 second :65: mismatch: err = %v, want ErrInvalidMT940", err)
+	}
+}
+
+// A :21: related reference after :20: parses and is echoed in
+// the import report (LG-500): the bank's prior-statement reference
+// survives the round-trip, verbatim.
+func TestParseMT940_AcceptsRelatedReference(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+
+	doc := mt940DocWithRelated("MT940-REL-1", "REL-940-1", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	stmt, err := ParseMT940(doc)
+	if err != nil {
+		t.Fatalf("ParseMT940(:21:): %v", err)
+	}
+	if stmt.RelatedReference != "REL-940-1" {
+		t.Errorf(":21: = %q, want REL-940-1", stmt.RelatedReference)
+	}
+	if stmt.TransactionReference != "MT940-REL-1" {
+		t.Errorf(":20: = %q, want MT940-REL-1", stmt.TransactionReference)
+	}
+
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940(:21:): %v", err)
+	}
+	if rep.RelatedReference != "REL-940-1" {
+		t.Errorf("report related_reference = %q, want REL-940-1", rep.RelatedReference)
+	}
+	if rep.Matched != 1 || len(rep.BalanceMismatches) != 0 {
+		t.Errorf("matched = %d, mismatches = %+v, want 1 and none", rep.Matched, rep.BalanceMismatches)
+	}
+}
+
+// A statement without :21: parses exactly as before (LG-500):
+// RelatedReference stays empty on the statement and the report —
+// no :21: is not an error.
+func TestParseMT940_WithoutRelatedReference(t *testing.T) {
+	l := New()
+	mt940Seed(t, l)
+
+	doc := mt940Doc("MT940-NOREL", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	stmt, err := ParseMT940(doc)
+	if err != nil {
+		t.Fatalf("ParseMT940(no :21:): %v", err)
+	}
+	if stmt.RelatedReference != "" {
+		t.Errorf(":21: absent: related = %q, want empty", stmt.RelatedReference)
+	}
+
+	rep, err := l.ImportMT940("acct1", []byte(doc))
+	if err != nil {
+		t.Fatalf("ImportMT940(no :21:): %v", err)
+	}
+	if rep.RelatedReference != "" {
+		t.Errorf("report related_reference = %q, want empty", rep.RelatedReference)
+	}
+}
+
+// A :21: that breaks the 16x rule is a 400 (LG-500): 17
+// characters, like the :20: length rule.
+func TestParseMT940_RejectsBadRelatedReference(t *testing.T) {
+	doc := mt940DocWithRelated("MT940-REL-BAD", "12345678901234567", "acct1", "C261005USD0,00", "C261005USD150,00", "C261005USD150,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"))
+	if _, err := ParseMT940(doc); !errors.Is(err, ErrInvalidMT940) {
+		t.Errorf("ParseMT940 :21: too long: err = %v, want ErrInvalidMT940", err)
+	}
+}
+
+// A :21: after :25: is out of order (LG-500): :21: belongs
+// right after :20:, and anything else in that slot is refused.
+func TestParseMT940_RejectsMisplacedRelatedReference(t *testing.T) {
+	doc := strings.Join([]string{
+		":20:MT940-REL-MIS",
+		":25:acct1",
+		":21:REL-940-MIS",
+		":28C:1/1",
+		":60F:C261005USD0,00",
+		mt940Line("261005", "1005", "C", "150,00", "mt940-e1"),
+		":62F:C261005USD150,00",
+		":64:C261005USD150,00",
+	}, "\n")
+	if _, err := ParseMT940(doc); !errors.Is(err, ErrInvalidMT940) {
+		t.Errorf("ParseMT940 :21: after :25:: err = %v, want ErrInvalidMT940", err)
 	}
 }
 
