@@ -162,3 +162,73 @@ func TestCAMT052ImportEndpoint(t *testing.T) {
 		t.Errorf("metrics missing ledger_camt052_imports_total 8")
 	}
 }
+
+// TestCAMT052ImportEndpointInterimBalances (LG-499): a report
+// carrying ITBD/ITAV interim snapshots imports 200 and the ITAV gap
+// lands in balance_mismatches. The seed row posts today, after the
+// Bal instants (today at 00:00 UTC), so the ledger folds to 0.00 at
+// both instants: the ITBD claiming 0.00 agrees, the ITAV claiming
+// 999.99 disagrees.
+func TestCAMT052ImportEndpointInterimBalances(t *testing.T) {
+	srv := httptest.NewServer(newRouter(ledger.New()))
+	defer srv.Close()
+	acct := "DE89370400440532013000"
+
+	code, _ := postJSON(t, srv.URL+"/entries",
+		`{"debit_account":"`+acct+`","credit_account":"equity","amount_cents":15000,"currency":"EUR","memo":"seed","idempotency_key":"camt052-imp-itav-e1"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("post e1: status=%d", code)
+	}
+
+	posted := time.Now().UTC().Format("2006-01-02")
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.02">
+  <BkToCstmrAcctRpt>
+    <GrpHdr><MsgId>HTTP-ITAV-052</MsgId></GrpHdr>
+    <Rpt>
+      <Id>HTTP-RPT-ITAV</Id>
+      <Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>ITBD</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">0.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>` + posted + `</Dt></Dt>
+      </Bal>
+      <Bal>
+        <Tp><CdOrPrtry><Cd>ITAV</Cd></CdOrPrtry></Tp>
+        <Amt Ccy="EUR">999.99</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <Dt><Dt>` + posted + `</Dt></Dt>
+      </Bal>
+      <Ntry>
+        <Amt Ccy="EUR">150.00</Amt>
+        <CdtDbtInd>CRDT</CdtDbtInd>
+        <BookgDt><Dt>` + posted + `</Dt></BookgDt>
+      </Ntry>
+    </Rpt>
+  </BkToCstmrAcctRpt>
+</Document>
+`
+	raw, err := json.Marshal(map[string]string{"account": acct, "camt052": doc})
+	if err != nil {
+		t.Fatalf("marshal import body: %v", err)
+	}
+	code, body := postJSON(t, srv.URL+"/camt052/import", string(raw))
+	if code != http.StatusOK {
+		t.Fatalf("POST /camt052/import: status=%d body=%v", code, body)
+	}
+	mm, _ := body["balance_mismatches"].([]any)
+	if len(mm) != 1 {
+		t.Fatalf("balance_mismatches = %v, want exactly the ITAV gap", body["balance_mismatches"])
+	}
+	m, _ := mm[0].(map[string]any)
+	if ccy, _ := m["currency"].(string); ccy != "EUR" {
+		t.Errorf("mismatch currency = %q, want EUR", ccy)
+	}
+	if rep, _ := m["reported_cents"].(float64); rep != 99999 {
+		t.Errorf("mismatch reported_cents = %v, want 99999 (the ITAV claim)", rep)
+	}
+	if led, _ := m["ledger_cents"].(float64); led != 0 {
+		t.Errorf("mismatch ledger_cents = %v, want 0 (the fold at the ITAV instant)", led)
+	}
+}
