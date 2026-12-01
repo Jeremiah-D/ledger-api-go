@@ -914,3 +914,254 @@ func TestImportCAMT053DuplicateKeepsInterimMismatches(t *testing.T) {
 		t.Error("duplicate report must replay the original balances and interim mismatches")
 	}
 }
+
+// --- LG-501: FWAV/CLAV available-balance parsing and comparison ---
+
+func TestParseCAMT053AvailableBalances(t *testing.T) {
+	doc := camt053DocBal("STMT-AV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", "2026-10-05"),
+			camt052BalDtTm("FWAV", "40.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("FWAV", "60.00", "EUR", "CRDT", "2026-10-05T12:00:00Z"),
+			camt052BalDtTm("CLAV", "55.00", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	stmt, err := ParseCAMT053([]byte(doc))
+	if err != nil {
+		t.Fatalf("ParseCAMT053: %v", err)
+	}
+	if len(stmt.Balances) != 4 {
+		t.Fatalf("parsed %d balances, want OPBD + 2xFWAV + CLAV", len(stmt.Balances))
+	}
+	want := []struct {
+		typ    string
+		amount int64
+		at     time.Time
+	}{
+		{CAMT052BalanceOPBD, 0, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)},
+		{CAMT052BalanceFWAV, 4000, time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC)},
+		{CAMT052BalanceFWAV, 6000, time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)},
+		{CAMT052BalanceCLAV, 5500, time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC)},
+	}
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != w.typ || b.Currency != "EUR" || b.AmountCents != w.amount || !b.At.Equal(w.at) {
+			t.Errorf("balances[%d] = %+v, want %s/EUR/%d at %v", i, b, w.typ, w.amount, w.at)
+		}
+	}
+
+	// Available snapshots keep the strict reader: an unknown type
+	// still rejects the document — INFO and XPCD are not balance
+	// types this import understands.
+	good := doc
+	cases := []struct {
+		name string
+		mut  func(string) string
+	}{
+		{"bad Bal type INFO", func(s string) string {
+			return strings.Replace(s, "<Cd>FWAV</Cd>", "<Cd>INFO</Cd>", 1)
+		}},
+		{"bad Bal type XPCD", func(s string) string {
+			return strings.Replace(s, "<Cd>CLAV</Cd>", "<Cd>XPCD</Cd>", 1)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseCAMT053([]byte(tc.mut(good))); !errors.Is(err, ErrInvalidCAMT053) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT053", err)
+			}
+		})
+	}
+}
+
+func TestParseCAMT053AvailableBalanceDuplicates(t *testing.T) {
+	// CLAV is one per currency, like OPBD/CLBD: two CLAV rows for
+	// EUR reject the document.
+	dupCLAV := camt053DocBal("STMT-AV-DUPCLAV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("CLAV", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+			camt052BalDtTm("CLAV", "100.00", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	if _, err := ParseCAMT053([]byte(dupCLAV)); !errors.Is(err, ErrInvalidCAMT053) {
+		t.Fatalf("duplicate CLAV: err = %v, want ErrInvalidCAMT053", err)
+	}
+
+	// FWAV is several per currency, one per instant, like ITBD/ITAV:
+	// the same instant twice rejects, different instants parse.
+	dupFWAV := camt053DocBal("STMT-AV-DUPFWAV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("FWAV", "40.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("FWAV", "60.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	if _, err := ParseCAMT053([]byte(dupFWAV)); !errors.Is(err, ErrInvalidCAMT053) {
+		t.Fatalf("duplicate FWAV same instant: err = %v, want ErrInvalidCAMT053", err)
+	}
+	goodFWAV := camt053DocBal("STMT-AV-FWAV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("FWAV", "40.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("FWAV", "60.00", "EUR", "CRDT", "2026-10-05T12:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	if _, err := ParseCAMT053([]byte(goodFWAV)); err != nil {
+		t.Fatalf("FWAV at different instants: ParseCAMT053: %v", err)
+	}
+}
+
+func TestImportCAMT053AvailableBalancesAgree(t *testing.T) {
+	l, acct, base := seedCAMT053BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// The seeded row posts at 12:00, so the ledger folds to 0.00
+	// before it and 100.00 after it: a FWAV at 09:00 claiming 0.00
+	// and a CLAV at 15:00 claiming 100.00 both agree.
+	doc := camt053DocBal("STMT-AV-AGREE", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("FWAV", "0.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("CLAV", "100.00", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT053: %v", err)
+	}
+	if len(rep.Balances) != 2 {
+		t.Fatalf("balances = %d, want FWAV+CLAV", len(rep.Balances))
+	}
+	if b := rep.Balances[0]; b.Type != CAMT052BalanceFWAV || b.AmountCents != 0 {
+		t.Errorf("balances[0] = %+v, want FWAV/EUR/0", b)
+	}
+	if b := rep.Balances[1]; b.Type != CAMT052BalanceCLAV || b.AmountCents != 10000 {
+		t.Errorf("balances[1] = %+v, want CLAV/EUR/10000", b)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (both available snapshots agree)", rep.BalanceMismatches)
+	}
+}
+
+func TestImportCAMT053FWAVMismatchOnly(t *testing.T) {
+	l, acct, base := seedCAMT053BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// The CLAV agrees (100.00 at 14:00, after the seeded row); the
+	// FWAV claims 55.55 at 15:00 while the ledger folds to 100.00 —
+	// exactly one mismatch, stamped at the FWAV instant.
+	doc := camt053DocBal("STMT-FWAV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("CLAV", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+			camt052BalDtTm("FWAV", "55.55", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT053: %v", err)
+	}
+	if rep.Matched != 1 {
+		t.Fatalf("matched = %d, want 1", rep.Matched)
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("balance mismatches = %+v, want exactly the FWAV gap", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.Currency != "EUR" || m.ReportedCents != 5555 || m.LedgerCents != 10000 {
+		t.Errorf("mismatch = %+v, want EUR reported 5555 ledger 10000", m)
+	}
+	if want := time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v (the FWAV instant)", m.At, want)
+	}
+}
+
+func TestImportCAMT053AvailableMultiCurrency(t *testing.T) {
+	l, acct, base := seedCAMT053BalanceLedger(t)
+	mustPostOFX(t, l, "b-usd", acct, "equity", 5000, "USD", base)
+	day := base.Format("2006-01-02")
+	// One closing available snapshot per currency, both wrong at
+	// 09:00 (before the seeded rows): two mismatches in document
+	// order, each against its own currency's fold.
+	doc := camt053DocBal("STMT-AV-MC", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("CLAV", "10.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("CLAV", "7.00", "USD", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT053: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("balance mismatches = %+v, want 2", rep.BalanceMismatches)
+	}
+	want := []struct {
+		ccy      string
+		reported int64
+		ledger   int64
+	}{
+		{"EUR", 1000, 0},
+		{"USD", 700, 0},
+	}
+	for i, w := range want {
+		m := rep.BalanceMismatches[i]
+		if m.Currency != w.ccy || m.ReportedCents != w.reported || m.LedgerCents != w.ledger {
+			t.Errorf("mismatches[%d] = %+v, want %s reported %d ledger %d", i, m, w.ccy, w.reported, w.ledger)
+		}
+		if wantAt := time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC); !m.At.Equal(wantAt) {
+			t.Errorf("mismatches[%d] At = %v, want the 09:00 available instant", i, m.At)
+		}
+	}
+}
+
+func TestImportCAMT053NoAvailableBalances(t *testing.T) {
+	l, acct, base := seedCAMT053BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// An OPBD/CLBD-only statement behaves exactly as before: the two
+	// snapshots compare as in LG-495 and no available rows appear.
+	doc := camt053DocBal("STMT-NOAV", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT053: %v", err)
+	}
+	if len(rep.Balances) != 2 {
+		t.Fatalf("balances = %d, want OPBD+CLBD", len(rep.Balances))
+	}
+	for _, b := range rep.Balances {
+		if b.Type == CAMT052BalanceFWAV || b.Type == CAMT052BalanceCLAV {
+			t.Errorf("balances = %+v, want no available snapshots", rep.Balances)
+		}
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+}
+
+func TestImportCAMT053DuplicateKeepsAvailableMismatches(t *testing.T) {
+	l, acct, base := seedCAMT053BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	doc := camt053DocBal("STMT-AV-DUP", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("FWAV", "0.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("CLAV", "55.55", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	first, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("first ImportCAMT053: %v", err)
+	}
+	if len(first.BalanceMismatches) != 1 {
+		t.Fatalf("first mismatches = %+v, want exactly the CLAV gap", first.BalanceMismatches)
+	}
+	second, err := l.ImportCAMT053(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("second ImportCAMT053: %v", err)
+	}
+	if !second.Duplicate {
+		t.Error("re-import must be marked duplicate")
+	}
+	if !reflect.DeepEqual(first.Balances, second.Balances) ||
+		!reflect.DeepEqual(first.BalanceMismatches, second.BalanceMismatches) {
+		t.Error("duplicate report must replay the original balances and available mismatches")
+	}
+}

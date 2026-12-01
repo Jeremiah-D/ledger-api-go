@@ -9352,7 +9352,13 @@ Semantics:
   booked) and `ITAV` (interim available) are accepted — several per
   currency, one per instant — and each is compared with the ledger
   fold at its own `Dt`/`DtTm`, a gap landing in `balance_mismatches`
-  stamped at that instant, after the `OPBD`/`CLBD` gaps.
+  stamped at that instant, after the `OPBD`/`CLBD` gaps. Available
+  snapshots ride along too (LG-501): `FWAV` (forward available) and
+  `CLAV` (closing available) are accepted — `CLAV` one per currency,
+  `FWAV` several per currency, one per instant — and each is compared
+  with the ledger fold at its own instant, after the `ITBD`/`ITAV`
+  gaps; a gap is evidence, not a verdict, since available and booked
+  balances may legitimately differ when holds or credit lines exist.
 - **Idempotency** — the ledger keeps every import report keyed by the
   document's SHA-256; a re-upload returns the original report with
   `duplicate:true`. The registry survives disaster-recovery snapshots.
