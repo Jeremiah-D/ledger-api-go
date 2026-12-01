@@ -9216,7 +9216,7 @@ Go: `ledger.ExportCAMT052` / `ledger.RenderCAMT052Report`。
 
 导出的逆操作（LG-408）：银行发来的 `camt.052.001.02`
 （`BankToCustomerAccountReport`）回盘解析为 `Ntry` 预发分录 +
-`OPBD`/`CLBD` 余额快照（LG-499 起亦含 `ITBD`/`ITAV` 期中快照），
+`OPBD`/`CLBD` 余额快照（LG-499 起亦含 `ITBD`/`ITAV` 期中快照，LG-502 起亦含 `FWAV`/`CLAV` 可用快照），
 逐笔与账本勾对后返回 pre-posting 报告。
 `POST /camt052/import`（JSON body
 `{"account": "<the report account>", "camt052": "<Document>...</Document>"}`）
@@ -9231,12 +9231,16 @@ Go: `ledger.ExportCAMT052` / `ledger.RenderCAMT052Report`。
   入账。
 - **余额随报告返回**：`balances` 字段原样带回报告里的全部 `OPBD`/
   `CLBD` 快照（每币种一对），LG-499 起亦带回 `ITBD`/`ITAV` 期中快照
-  （每币种可多条、各有自己的 `Bal` 时刻）；每条 `OPBD`/`CLBD` 与账本
-  在同一时刻折出的余额比对（LG-496：`OPBD` 期初也比对，`At` 为窗口
-  起点 `Since`；`OPBD` 不符排在 `CLBD` 之前），`ITBD`/`ITAV` 各在
-  自己的 `Bal` 时刻比对、排在 `OPBD`/`CLBD` 之后、按文档顺序，
-  不一致只进 `balance_mismatches` 报告、不 fail-closed——import 只做
-  证据、不动账。
+  （每币种可多条、各有自己的 `Bal` 时刻），LG-502 起亦带回 `FWAV`/
+  `CLAV` 可用快照（`CLAV` 每币种一个、`FWAV` 每币种可多条、各有自己
+  的 `Bal` 时刻）；每条 `OPBD`/`CLBD` 与账本在同一时刻折出的余额比对
+  （LG-496：`OPBD` 期初也比对，`At` 为窗口起点 `Since`；`OPBD` 不符
+  排在 `CLBD` 之前），`ITBD`/`ITAV` 各在自己的 `Bal` 时刻比对、排在
+  `OPBD`/`CLBD` 之后、按文档顺序，`FWAV`/`CLAV` 各在自己的 `Bal` 时刻
+  比对、排在 `ITBD`/`ITAV` 之后、按文档顺序，不一致只进
+  `balance_mismatches` 报告、不 fail-closed——import 只做证据、不动账；
+  可用与已登账余额在有冻结或授信时本就可能不同，`FWAV`/`CLAV` 的缺口
+  是证据、不是定论。
 - 报告账户与目标账户不匹配、零 `Ntry` 文档、畸形文档均为 `400`；
   同一文档重导返回原报告且 `duplicate=true`（SHA-256 登记，
   快照往返保留，去重登记与 camt.053 同制）。

@@ -66,7 +66,7 @@ type CAMT052ReportOptions struct {
 // camt.052 import too; the renderer still accepts OPBD/CLBD alone)
 // and the forward (FWAV) and closing (CLAV) available balances a
 // bank stamps when it reports what the account may spend (LG-501 on
-// the camt.053 import).
+// the camt.053 import, LG-502 on the camt.052 import too).
 const (
 	CAMT052BalanceOPBD = "OPBD"
 	CAMT052BalanceCLBD = "CLBD"
