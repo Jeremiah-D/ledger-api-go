@@ -19,7 +19,8 @@ import (
 // becomes a DraftEntry the operator can review, matched against the
 // journaled rows for the same account, and the OPBD/CLBD balance
 // snapshots are compared with the ledger fold at the same instants
-// (LG-495).
+// (LG-495) — as are the ITBD/ITAV interim snapshots a bank stamps
+// mid-window (LG-498).
 //
 // Like the OFX import, this is deliberately a draft, not a posting: it
 // writes no journal rows, enters no hash chain, and bumps no version.
@@ -121,10 +122,11 @@ type CAMT053ImportItem struct {
 // CAMT053ImportReport is the full pre-posting report for one imported
 // statement. Duplicate is true when the report is a replay of an
 // earlier import of the same document (see ImportCAMT053). Balances
-// are the OPBD/CLBD snapshots the statement carried (LG-495), one
-// pair per currency per Stmt in document order; BalanceMismatches
-// names the OPBD/CLBD rows that disagreed with the ledger — a
-// statement without Bal blocks leaves both nil. (ImportCAMT052,
+// are the OPBD/CLBD snapshots the statement carried (LG-495) plus any
+// ITBD/ITAV interim snapshots (LG-498), one pair per currency per
+// Stmt in document order; BalanceMismatches names the OPBD/CLBD — or
+// ITBD/ITAV — rows that disagreed with the ledger — a statement
+// without Bal blocks leaves both nil. (ImportCAMT052,
 // LG-408, fills the same two fields from the intraday report.)
 type CAMT053ImportReport struct {
 	DocumentSHA256 string              `json:"document_sha256"`
@@ -136,8 +138,10 @@ type CAMT053ImportReport struct {
 	Duplicate      bool                `json:"duplicate"`
 	Balances       []CAMT052Balance    `json:"balances,omitempty"`
 	// BalanceMismatches names the OPBD/CLBD balances that disagreed
-	// with the ledger at import time (LG-495). Reported only, never
-	// fail-closed: the import is evidence, not a booking.
+	// with the ledger at import time (LG-495), plus any ITBD/ITAV
+	// interim balances that disagreed at their own instants (LG-498).
+	// Reported only, never fail-closed: the import is evidence, not
+	// a booking.
 	BalanceMismatches []CAMT052BalanceMismatch `json:"balance_mismatches,omitempty"`
 }
 
@@ -417,9 +421,10 @@ func camt053BalanceDate(b camt053Bal) (time.Time, error) {
 }
 
 // CAMT053Statement is one parsed camt.053 bank statement document:
-// the balance snapshots (OPBD/CLBD per currency) plus the Ntry entries
-// as camt.053 transactions — the same statement shape ParseCAMT052
-// returns, so the two imports reconcile through the same report.
+// the balance snapshots (OPBD/CLBD per currency, plus any ITBD/ITAV
+// interim snapshots, LG-498) plus the Ntry entries as camt.053
+// transactions — the same statement shape ParseCAMT052 returns, so
+// the two imports reconcile through the same report.
 type CAMT053Statement struct {
 	Balances     []CAMT052Balance
 	Transactions []CAMT053Transaction
@@ -431,16 +436,18 @@ type CAMT053Statement struct {
 // emit (charges, …).
 //
 // Per Stmt it collects Id and the account identifier (IBAN, else
-// Other/Id); per Bal the OPBD/CLBD type, amount, currency, and date
-// (LG-495: only OPBD/CLBD are accepted, any other type is rejected,
-// and each currency carries at most one OPBD and one CLBD — a
-// statement without Bal blocks parses exactly as before, with
-// Balances nil); per Ntry it collects Amt (+ Ccy), CdtDbtInd, the booking
-// date, and the first TxDtls' EndToEndId + remittance text. An entry
-// or balance missing its amount, currency, or date — or carrying a value
-// that does not parse — makes the whole document invalid (a statement
-// the reader cannot fully understand must not half-import). A document
-// with no statement entries at all is likewise invalid.
+// Other/Id); per Bal the OPBD/CLBD/ITBD/ITAV type, amount, currency,
+// and date (LG-495: only OPBD/CLBD were accepted, any other type was
+// rejected, and each currency carries at most one OPBD and one CLBD;
+// LG-498: ITBD/ITAV are accepted too — several per currency, one per
+// instant — and a statement without Bal blocks parses exactly as
+// before, with Balances nil); per Ntry it collects Amt (+ Ccy),
+// CdtDbtInd, the booking date, and the first TxDtls' EndToEndId +
+// remittance text. An entry or balance missing its amount, currency,
+// or date — or carrying a value that does not parse — makes the whole
+// document invalid (a statement the reader cannot fully understand
+// must not half-import). A document with no statement entries at all
+// is likewise invalid.
 func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("%w: empty document", ErrInvalidCAMT053)
@@ -465,7 +472,9 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 		seen := map[string]bool{}
 		for i, b := range s.Bals {
 			seq := i + 1
-			if b.Tp.CdOrPrtry.Cd != CAMT052BalanceOPBD && b.Tp.CdOrPrtry.Cd != CAMT052BalanceCLBD {
+			typ := b.Tp.CdOrPrtry.Cd
+			if typ != CAMT052BalanceOPBD && typ != CAMT052BalanceCLBD &&
+				typ != CAMT052BalanceITBD && typ != CAMT052BalanceITAV {
 				return nil, fmt.Errorf("%w: Stmt %q Bal %d: bad type %q", ErrInvalidCAMT053, stmtID, seq, b.Tp.CdOrPrtry.Cd)
 			}
 			amount, err := camt053BalanceAmount(b)
@@ -485,6 +494,13 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 				return nil, fmt.Errorf("%w: Stmt %q Bal %d: %v", ErrInvalidCAMT053, stmtID, seq, err)
 			}
 			pair := b.Tp.CdOrPrtry.Cd + "\x00" + currency
+			// ITBD/ITAV are intraday snapshots: several per currency
+			// are allowed, one per instant (LG-498) — the dedup key
+			// carries the Bal date for them, while OPBD/CLBD stay
+			// one per currency.
+			if typ == CAMT052BalanceITBD || typ == CAMT052BalanceITAV {
+				pair += "\x00" + at.Format(time.RFC3339Nano)
+			}
 			if seen[pair] {
 				return nil, fmt.Errorf("%w: Stmt %q Bal %d: duplicate %s for %s", ErrInvalidCAMT053, stmtID, seq, b.Tp.CdOrPrtry.Cd, currency)
 			}
@@ -556,7 +572,9 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 // start) and CLBD (the closing booked balance, at the statement end)
 // is compared with the ledger balance folded at the same instant
 // (LG-495); a disagreement lands in BalanceMismatches and never fails
-// the import — the report is evidence, not a booking.
+// the import — the report is evidence, not a booking. The same holds
+// for the ITBD/ITAV interim snapshots (LG-498), compared after the
+// OPBD/CLBD pass at each Bal's own instant.
 //
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns the
@@ -624,6 +642,27 @@ func (l *Ledger) ImportCAMT053(account AccountID, data []byte, opts CAMT053Impor
 	// compare each with the ledger balance folded at the same
 	// instant. A disagreement is reported, never fail-closed.
 	for _, b := range stmt.Balances {
+		if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD {
+			continue
+		}
+		if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {
+			report.BalanceMismatches = append(report.BalanceMismatches, CAMT052BalanceMismatch{
+				Currency:      b.Currency,
+				ReportedCents: b.AmountCents,
+				LedgerCents:   got,
+				At:            b.At,
+			})
+		}
+	}
+	// ITBD is the interim booked balance, ITAV the interim available
+	// one (LG-498): each is compared with the ledger balance folded
+	// at its own Bal instant, after the OPBD/CLBD pass, in document
+	// order. A disagreement is reported, never fail-closed — same
+	// evidence-only rule as the opening and closing snapshots.
+	for _, b := range stmt.Balances {
+		if b.Type != CAMT052BalanceITBD && b.Type != CAMT052BalanceITAV {
+			continue
+		}
 		if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {
 			report.BalanceMismatches = append(report.BalanceMismatches, CAMT052BalanceMismatch{
 				Currency:      b.Currency,

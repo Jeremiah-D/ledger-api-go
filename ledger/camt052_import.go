@@ -47,7 +47,8 @@ type CAMT052Statement struct {
 	Transactions []CAMT053Transaction
 }
 
-// CAMT052BalanceMismatch is one OPBD/CLBD balance that disagrees with the
+// CAMT052BalanceMismatch is one OPBD/CLBD — or, on the camt.053
+// import, ITBD/ITAV (LG-498) — balance that disagrees with the
 // ledger: the balance the report claims (ReportedCents) against the
 // balance the journal folds at the same instant (LedgerCents).
 // Reported-only: the import never adjusts the books to close the gap.

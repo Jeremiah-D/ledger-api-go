@@ -9344,6 +9344,11 @@ Semantics:
   the ledger balance folded at the same instant, and any disagreement
   lands in `balance_mismatches` (reported only, never fail-closed);
   a statement without `Bal` blocks imports exactly as before.
+  Intraday snapshots ride along too (LG-498): `ITBD` (interim
+  booked) and `ITAV` (interim available) are accepted — several per
+  currency, one per instant — and each is compared with the ledger
+  fold at its own `Dt`/`DtTm`, a gap landing in `balance_mismatches`
+  stamped at that instant, after the `OPBD`/`CLBD` gaps.
 - **Idempotency** — the ledger keeps every import report keyed by the
   document's SHA-256; a re-upload returns the original report with
   `duplicate:true`. The registry survives disaster-recovery snapshots.

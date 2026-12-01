@@ -60,16 +60,22 @@ type CAMT052ReportOptions struct {
 }
 
 // Balance type codes emitted in Bal/Tp/Cd: opening and closing booked
-// balances — the camt.052 balance taxonomy's intraday pair.
+// balances — the camt.052 balance taxonomy's intraday pair — plus the
+// interim booked (ITBD) and interim available (ITAV) snapshots a bank
+// stamps mid-window (LG-498, camt.053 import only; the camt.052
+// import and the renderer still accept OPBD/CLBD alone).
 const (
 	CAMT052BalanceOPBD = "OPBD"
 	CAMT052BalanceCLBD = "CLBD"
+	CAMT052BalanceITBD = "ITBD"
+	CAMT052BalanceITAV = "ITAV"
 )
 
 // CAMT052Balance is one balance snapshot in a camt.052 report: the
-// opening (OPBD) or closing (CLBD) booked balance of the account in
-// one currency at one instant. AmountCents is signed; the renderer
-// takes the absolute value and carries the sign in CdtDbtInd.
+// opening (OPBD), closing (CLBD), interim booked (ITBD), or interim
+// available (ITAV) balance of the account in one currency at one
+// instant. AmountCents is signed; the renderer takes the absolute
+// value and carries the sign in CdtDbtInd.
 type CAMT052Balance struct {
 	Type        string
 	Currency    string
