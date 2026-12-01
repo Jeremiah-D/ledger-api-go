@@ -1228,6 +1228,71 @@ func TestHandleCAMT053ImportAvailableBalances(t *testing.T) {
 	}
 }
 
+// TestHandleCAMT053ImportPreviouslyClosedBalance (LG-503): the HTTP
+// import reports the PRCD previously closed balance comparison end
+// to end — the OPBD agrees, the PRCD gap is the first
+// balance_mismatches entry, stamped at the PRCD instant.
+func TestHandleCAMT053ImportPreviouslyClosedBalance(t *testing.T) {
+	l := ledger.New()
+	base := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	acct := ledger.AccountID("DE89370400440532013000")
+	if _, _, err := l.Post(ledger.JournalEntry{ID: "b-1", DebitAccount: acct, CreditAccount: "equity", AmountCents: 10000, Currency: "EUR", CreatedAt: base}); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	srv := httptest.NewServer(newRouter(l))
+	defer srv.Close()
+
+	// The OPBD agrees (0.00 at the statement start); the PRCD claims
+	// 55.55 at 14:00 while the ledger folds to 100.00.
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>MSG-HTTP-053-PRCD</MsgId></GrpHdr>
+    <Stmt>
+      <Id>STMT-HTTP-PRCD</Id>
+      <Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">0.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-10-05</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>PRCD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">55.55</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><DtTm>2026-10-05T14:00:00Z</DtTm></Dt></Bal>
+      <Ntry><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-10-05</Dt></BookgDt></Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>`
+	payload, err := json.Marshal(map[string]string{"account": string(acct), "camt053": doc})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	resp, err := http.Post(srv.URL+"/camt053/import", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("POST /camt053/import: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, body)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	mm, ok := body["balance_mismatches"].([]any)
+	if !ok || len(mm) != 1 {
+		t.Fatalf("balance_mismatches = %v, want exactly the PRCD gap", body["balance_mismatches"])
+	}
+	m0, ok := mm[0].(map[string]any)
+	if !ok {
+		t.Fatalf("balance_mismatches[0] = %#v, want an object", mm[0])
+	}
+	if m0["at"] != "2026-10-05T14:00:00Z" {
+		t.Errorf("first mismatch at = %v, want 2026-10-05T14:00:00Z (the PRCD instant)", m0["at"])
+	}
+	if m0["reported_cents"] != float64(5555) || m0["ledger_cents"] != float64(10000) {
+		t.Errorf("first mismatch = %v, want reported 5555 ledger 10000", m0)
+	}
+	if body["matched"] != float64(1) {
+		t.Errorf("matched = %v, want 1", body["matched"])
+	}
+}
+
 // TestHandleCAMT052ImportBalances (LG-496): the HTTP import reports
 // the OPBD balance comparison end to end — the OPBD gap is the first
 // balance_mismatches entry, stamped at the window start (Since).

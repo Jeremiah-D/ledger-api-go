@@ -124,10 +124,11 @@ type CAMT053ImportItem struct {
 // statement. Duplicate is true when the report is a replay of an
 // earlier import of the same document (see ImportCAMT053). Balances
 // are the OPBD/CLBD snapshots the statement carried (LG-495) plus any
-// ITBD/ITAV interim snapshots (LG-498) and any FWAV/CLAV available
-// snapshots (LG-501), one pair per currency per Stmt in document
+// ITBD/ITAV interim snapshots (LG-498), any FWAV/CLAV available
+// snapshots (LG-501), and any PRCD previously closed snapshot
+// (LG-503), one pair per currency per Stmt in document
 // order; BalanceMismatches names the OPBD/CLBD — or ITBD/ITAV, or
-// FWAV/CLAV — rows that disagreed with the ledger — a statement
+// FWAV/CLAV, or PRCD — rows that disagreed with the ledger — a statement
 // without Bal blocks leaves both nil. (ImportCAMT052,
 // LG-408, fills the same two fields from the intraday report.)
 type CAMT053ImportReport struct {
@@ -143,7 +144,8 @@ type CAMT053ImportReport struct {
 	// with the ledger at import time (LG-495), plus any ITBD/ITAV
 	// interim balances that disagreed at their own instants (LG-498),
 	// plus any FWAV/CLAV available balances that disagreed at their
-	// own instants (LG-501).
+	// own instants (LG-501), plus any PRCD previously closed balance
+	// that disagreed at its own instant (LG-503).
 	// Reported only, never fail-closed: the import is evidence, not
 	// a booking.
 	BalanceMismatches []CAMT052BalanceMismatch `json:"balance_mismatches,omitempty"`
@@ -440,14 +442,16 @@ type CAMT053Statement struct {
 // emit (charges, …).
 //
 // Per Stmt it collects Id and the account identifier (IBAN, else
-// Other/Id); per Bal the OPBD/CLBD/ITBD/ITAV/FWAV/CLAV type, amount,
+// Other/Id); per Bal the OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD type, amount,
 // currency, and date (LG-495: only OPBD/CLBD were accepted, any other
 // type was rejected, and each currency carries at most one OPBD and
 // one CLBD; LG-498: ITBD/ITAV are accepted too — several per currency,
 // one per instant — and a statement without Bal blocks parses exactly
 // as before, with Balances nil; LG-501: FWAV/CLAV are accepted too —
 // CLAV one per currency, like OPBD/CLBD, and FWAV several per
-// currency, one per instant, like ITBD/ITAV); per Ntry it collects Amt (+ Ccy),
+// currency, one per instant, like ITBD/ITAV; LG-503: PRCD is accepted
+// too — one per currency, like OPBD/CLBD, the prior period's closing
+// booked balance a bank stamps as the opening anchor); per Ntry it collects Amt (+ Ccy),
 // CdtDbtInd, the booking date, and the first TxDtls' EndToEndId +
 // remittance text. An entry or balance missing its amount, currency,
 // or date — or carrying a value that does not parse — makes the whole
@@ -481,7 +485,8 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 			typ := b.Tp.CdOrPrtry.Cd
 			if typ != CAMT052BalanceOPBD && typ != CAMT052BalanceCLBD &&
 				typ != CAMT052BalanceITBD && typ != CAMT052BalanceITAV &&
-				typ != CAMT052BalanceFWAV && typ != CAMT052BalanceCLAV {
+				typ != CAMT052BalanceFWAV && typ != CAMT052BalanceCLAV &&
+				typ != CAMT052BalancePRCD {
 				return nil, fmt.Errorf("%w: Stmt %q Bal %d: bad type %q", ErrInvalidCAMT053, stmtID, seq, b.Tp.CdOrPrtry.Cd)
 			}
 			amount, err := camt053BalanceAmount(b)
@@ -506,7 +511,9 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 			// carries the Bal date for them, while OPBD/CLBD stay
 			// one per currency. FWAV is the same shape (LG-501):
 			// several per currency, one per instant; CLAV stays one
-			// per currency, like OPBD/CLBD.
+			// per currency, like OPBD/CLBD. PRCD stays one per
+			// currency too (LG-503): it anchors the same opening
+			// instant as OPBD, so the bare typ+currency key stands.
 			if typ == CAMT052BalanceITBD || typ == CAMT052BalanceITAV ||
 				typ == CAMT052BalanceFWAV {
 				pair += "\x00" + at.Format(time.RFC3339Nano)
@@ -591,7 +598,13 @@ func ParseCAMT053(data []byte) (*CAMT053Statement, error) {
 // differ when holds or credit lines exist — the ITAV precedent
 // (LG-498) applies: a gap is evidence, not a verdict. A FWAV dated
 // in the future still compares against the current ledger fold, so
-// the comparison stays meaningful.
+// the comparison stays meaningful. The same holds for the PRCD
+// previously closed snapshot (LG-503), compared right after the
+// OPBD/CLBD pass at its own instant: PRCD is a booked balance, so
+// its comparison carries exactly the OPBD semantics — the same fold,
+// the same report shape, no available-vs-booked caveat. A statement
+// carrying both OPBD and PRCD anchors the same opening instant twice;
+// both are compared, in that order, and each gap is reported.
 //
 // Idempotency: the ledger keeps every import report keyed by the
 // document's SHA-256. Importing the same document twice returns the
@@ -660,6 +673,25 @@ func (l *Ledger) ImportCAMT053(account AccountID, data []byte, opts CAMT053Impor
 	// instant. A disagreement is reported, never fail-closed.
 	for _, b := range stmt.Balances {
 		if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD {
+			continue
+		}
+		if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {
+			report.BalanceMismatches = append(report.BalanceMismatches, CAMT052BalanceMismatch{
+				Currency:      b.Currency,
+				ReportedCents: b.AmountCents,
+				LedgerCents:   got,
+				At:            b.At,
+			})
+		}
+	}
+	// PRCD is the previously closed booked balance (LG-503): the
+	// prior period's closing anchor, compared with the ledger
+	// balance folded at its own Bal instant, right after the
+	// OPBD/CLBD pass, in document order. A disagreement is
+	// reported, never fail-closed — the same booked semantics as
+	// OPBD, with no available-vs-booked caveat.
+	for _, b := range stmt.Balances {
+		if b.Type != CAMT052BalancePRCD {
 			continue
 		}
 		if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {

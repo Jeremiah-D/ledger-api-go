@@ -66,7 +66,11 @@ type CAMT052ReportOptions struct {
 // camt.052 import too; the renderer still accepts OPBD/CLBD alone)
 // and the forward (FWAV) and closing (CLAV) available balances a
 // bank stamps when it reports what the account may spend (LG-501 on
-// the camt.053 import, LG-502 on the camt.052 import too).
+// the camt.053 import, LG-502 on the camt.052 import too) and the
+// previously closed (PRCD) booked balance a bank stamps as the prior
+// period's closing anchor when it re-issues a statement or opens a
+// new period (LG-503 on the camt.053 import; the camt.052 side is a
+// later item).
 const (
 	CAMT052BalanceOPBD = "OPBD"
 	CAMT052BalanceCLBD = "CLBD"
@@ -74,12 +78,14 @@ const (
 	CAMT052BalanceITAV = "ITAV"
 	CAMT052BalanceFWAV = "FWAV"
 	CAMT052BalanceCLAV = "CLAV"
+	CAMT052BalancePRCD = "PRCD"
 )
 
 // CAMT052Balance is one balance snapshot in a camt.052 report: the
 // opening (OPBD), closing (CLBD), interim booked (ITBD), interim
-// available (ITAV), forward available (FWAV), or closing available
-// (CLAV) balance of the account in one currency at one instant.
+// available (ITAV), forward available (FWAV), closing available
+// (CLAV), or previously closed (PRCD) balance of the account in one
+// currency at one instant.
 // AmountCents is signed; the renderer takes the absolute value and
 // carries the sign in CdtDbtInd.
 type CAMT052Balance struct {

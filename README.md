@@ -9363,6 +9363,14 @@ Semantics:
   with the ledger fold at its own instant, after the `ITBD`/`ITAV`
   gaps; a gap is evidence, not a verdict, since available and booked
   balances may legitimately differ when holds or credit lines exist.
+  The previously closed snapshot rides along too (LG-503): `PRCD`
+  (previously closed booked) is accepted — one per currency, like
+  `OPBD`/`CLBD` — and compared with the ledger fold at its own
+  instant, right after the `OPBD`/`CLBD` gaps; it carries exactly the
+  `OPBD` booked semantics, so a gap is the same kind of evidence. A
+  bank that re-issues a statement or opens a new period stamps `PRCD`
+  instead of `OPBD` as the opening anchor; a statement carrying both
+  anchors both, in that order.
 - **Idempotency** — the ledger keeps every import report keyed by the
   document's SHA-256; a re-upload returns the original report with
   `duplicate:true`. The registry survives disaster-recovery snapshots.
