@@ -22,9 +22,11 @@ import (
 // ParseCAMT054 reads back — Ntfctn/Id, Acct/Id/Othr/Id, Amt+Ccy,
 // CdtDbtInd, BookgDt/DtTm (UTC, full RFC 3339 so the instant
 // survives), Refs/EndToEndId, and the remittance text — so
-// ParseCAMT054(ExportCAMT054(...)) returns the same notifications
-// (NtfctnID carrying the "camt054/<entryID>/1" stable identity, Seq
-// always 1 because each Ntfctn holds exactly one Ntry). The export is
+// ParseCAMT054(ExportCAMT054(...)).Notifications returns the same
+// notifications (NtfctnID carrying the "camt054/<entryID>/1" stable
+// identity, Seq always 1 because each Ntfctn holds exactly one
+// Ntry). The export renders no Bal blocks (LG-505 is import-side
+// only); a re-parsed export therefore carries no Balances.
 // read-only like ExportCAMT053: no journal rows, no hash chain, no
 // version bump.
 //

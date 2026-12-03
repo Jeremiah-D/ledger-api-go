@@ -38,6 +38,13 @@ import (
 // the operator can feed to SettlePayout; the import itself writes no
 // journal rows, enters no hash chain, and bumps no version.
 //
+// Since LG-505 the Ntfctn blocks may also carry Bal snapshots
+// (OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD, the camt.052/053 seven-type
+// taxonomy); ImportCAMT054 compares each with the ledger balance
+// folded at the same instant and reports gaps in the import report —
+// evidence only, never a failure. The export side renders no Bal
+// blocks: this item is import-side only.
+//
 // Like the camt.053 import, importing the same document twice is
 // idempotent via the document's SHA-256 (see camt054Imports).
 
@@ -114,15 +121,21 @@ type CAMT054MatchItem struct {
 
 // CAMT054ImportReport is the full import report for one notification
 // document. Duplicate is true when the report is a replay of an
-// earlier import of the same document (see ImportCAMT054).
+// earlier import of the same document (see ImportCAMT054). Balances
+// (LG-505) carries the balance snapshots the document's Ntfctn blocks
+// stated, in document order; BalanceMismatches carries the ones that
+// disagree with the ledger balance folded at the same instant —
+// evidence only, never a failure.
 type CAMT054ImportReport struct {
-	DocumentSHA256 string            `json:"document_sha256"`
-	Account        AccountID         `json:"account"`
-	Items          []CAMT054MatchItem `json:"items"`
-	Matched        int               `json:"matched"`
-	Mismatched     int               `json:"mismatched"`
-	Unmatched      int               `json:"unmatched"`
-	Duplicate      bool              `json:"duplicate"`
+	DocumentSHA256    string                   `json:"document_sha256"`
+	Account           AccountID                `json:"account"`
+	Items             []CAMT054MatchItem       `json:"items"`
+	Matched           int                      `json:"matched"`
+	Mismatched        int                      `json:"mismatched"`
+	Unmatched         int                      `json:"unmatched"`
+	Balances          []CAMT052Balance         `json:"balances,omitempty"`
+	BalanceMismatches []CAMT052BalanceMismatch `json:"balance_mismatches,omitempty"`
+	Duplicate         bool                     `json:"duplicate"`
 }
 
 // CAMT054ImportOptions tunes ImportCAMT054. MatchWindow is the ± window
@@ -171,6 +184,7 @@ type camt054GrpHdr struct {
 type camt054Ntfctn struct {
 	ID      string        `xml:"Id"`
 	Acct    camt054Acct   `xml:"Acct"`
+	Bals    []camt052xBal `xml:"Bal"`
 	Entries []camt054Ntry `xml:"Ntry"`
 }
 
@@ -223,20 +237,42 @@ type camt054RmtInf struct {
 	Ustrd []string `xml:"Ustrd"`
 }
 
+// CAMT054Statement is one parsed camt.054 debit/credit notification
+// document: the notifications plus the balance snapshots (LG-505) the
+// Ntfctn blocks carry — OPBD/CLBD per currency, plus any ITBD/ITAV
+// interim snapshots, FWAV/CLAV available snapshots, and PRCD
+// previously closed snapshot, on the same seven-type taxonomy the
+// camt.052/053 imports share (see CAMT052Balance). A document with
+// no Bal blocks parses with Balances empty; the notification import
+// then behaves exactly as before this item.
+type CAMT054Statement struct {
+	Notifications []CAMT054Notification
+	Balances      []CAMT052Balance
+}
+
 // ParseCAMT054 parses an ISO 20022 camt.054 debit/credit notification
-// document into its notifications. It is namespace-tolerant and skips
-// the optional blocks real banks emit.
+// document into its notifications and balance snapshots. It is
+// namespace-tolerant and skips the optional blocks real banks emit.
 //
 // Per Ntfctn it collects Id and the account identifier (IBAN, else
-// Other/Id); per Ntry it collects Amt (+ Ccy), CdtDbtInd, the booking
-// date, and the first TxDtls' EndToEndId + remittance text. An entry
-// missing its amount, currency, or booking date — or carrying a value
-// that does not parse — makes the whole document invalid (a
-// notification the reader cannot fully understand must not
+// Other/Id); per Bal the OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD type,
+// amount, currency, and date (LG-505: the seven-type taxonomy the
+// camt.052/053 imports share; INFO/XPCD and any other unknown type
+// reject the document — a balance the reader cannot understand must
+// not half-import); per Ntry it collects Amt (+ Ccy), CdtDbtInd, the
+// booking date, and the first TxDtls' EndToEndId + remittance text.
+// An entry missing its amount, currency, or booking date — or
+// carrying a value that does not parse — makes the whole document
+// invalid (a notification the reader cannot fully understand must not
 // half-import). A document with no notification entries at all is
 // likewise invalid. The amount/date parsers are shared with the
 // camt.053 import: one rule for both statement formats.
-func ParseCAMT054(data []byte) ([]CAMT054Notification, error) {
+//
+// Dedup follows the camt.052/053 import shape (LG-499/501/502/503),
+// per Ntfctn: OPBD/CLBD/PRCD/CLAV one per currency, ITBD/ITAV/FWAV
+// one per currency per instant — the dedup key carries the Bal date
+// for the interim/forward types only.
+func ParseCAMT054(data []byte) (*CAMT054Statement, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("%w: empty document", ErrInvalidCAMT054)
 	}
@@ -247,7 +283,7 @@ func ParseCAMT054(data []byte) ([]CAMT054Notification, error) {
 	if len(doc.Ntfctn.Ntfctns) == 0 {
 		return nil, fmt.Errorf("%w: no Ntfctn blocks found", ErrInvalidCAMT054)
 	}
-	var out []CAMT054Notification
+	stmt := &CAMT054Statement{}
 	for _, ntfctn := range doc.Ntfctn.Ntfctns {
 		ntfctnID := strings.TrimSpace(ntfctn.ID)
 		if ntfctnID == "" {
@@ -256,6 +292,55 @@ func ParseCAMT054(data []byte) ([]CAMT054Notification, error) {
 		account := AccountID(camt054AccountIDOf(ntfctn.Acct))
 		if account == "" {
 			return nil, fmt.Errorf("%w: Ntfctn %q names no account", ErrInvalidCAMT054, ntfctnID)
+		}
+		seen := map[string]bool{}
+		for i, b := range ntfctn.Bals {
+			seq := i + 1
+			typ := b.Tp.CdOrPrtry.Cd
+			if typ != CAMT052BalanceOPBD && typ != CAMT052BalanceCLBD &&
+				typ != CAMT052BalanceITBD && typ != CAMT052BalanceITAV &&
+				typ != CAMT052BalanceFWAV && typ != CAMT052BalanceCLAV &&
+				typ != CAMT052BalancePRCD {
+				return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: bad type %q", ErrInvalidCAMT054, ntfctnID, seq, b.Tp.CdOrPrtry.Cd)
+			}
+			amount, err := camt052BalanceAmount(b)
+			if err != nil {
+				return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: %v", ErrInvalidCAMT054, ntfctnID, seq, err)
+			}
+			ccy := strings.TrimSpace(b.Amt.Ccy)
+			if ccy == "" {
+				return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: missing Ccy", ErrInvalidCAMT054, ntfctnID, seq)
+			}
+			currency, err := normalizeCurrency(ccy)
+			if err != nil {
+				return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: bad Ccy %q", ErrInvalidCAMT054, ntfctnID, seq, b.Amt.Ccy)
+			}
+			at, err := camt054BalanceDate(b)
+			if err != nil {
+				return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: %v", ErrInvalidCAMT054, ntfctnID, seq, err)
+			}
+			if typ == CAMT052BalanceITBD || typ == CAMT052BalanceITAV ||
+				typ == CAMT052BalanceFWAV {
+				key := typ + "\x00" + currency + "\x00" + at.Format(time.RFC3339Nano)
+				if seen[key] {
+					return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: duplicate %s for %s", ErrInvalidCAMT054, ntfctnID, seq, typ, currency)
+				}
+				seen[key] = true
+			}
+			if typ == CAMT052BalanceOPBD || typ == CAMT052BalanceCLBD ||
+				typ == CAMT052BalanceCLAV || typ == CAMT052BalancePRCD {
+				key := typ + "\x00" + currency
+				if seen[key] {
+					return nil, fmt.Errorf("%w: Ntfctn %q Bal %d: duplicate %s for %s", ErrInvalidCAMT054, ntfctnID, seq, typ, currency)
+				}
+				seen[key] = true
+			}
+			stmt.Balances = append(stmt.Balances, CAMT052Balance{
+				Type:        typ,
+				Currency:    currency,
+				AmountCents: amount,
+				At:          at,
+			})
 		}
 		for i, n := range ntfctn.Entries {
 			seq := i + 1
@@ -284,7 +369,7 @@ func ParseCAMT054(data []byte) ([]CAMT054Notification, error) {
 				amount = -amount
 			}
 			memo, e2e := camt054EntryMemo(n)
-			out = append(out, CAMT054Notification{
+			stmt.Notifications = append(stmt.Notifications, CAMT054Notification{
 				NtfctnID:    ntfctnID,
 				Account:     account,
 				Currency:    currency,
@@ -297,10 +382,24 @@ func ParseCAMT054(data []byte) ([]CAMT054Notification, error) {
 			})
 		}
 	}
-	if len(out) == 0 {
+	if len(stmt.Notifications) == 0 {
 		return nil, fmt.Errorf("%w: no notification entries found", ErrInvalidCAMT054)
 	}
-	return out, nil
+	return stmt, nil
+}
+
+// camt054BalanceDate picks a Bal date: Dt/DtTm, in that order. A
+// missing date is an error — a balance without an instant cannot be
+// compared with the ledger. It mirrors camt052BalanceDate under the
+// camt.054 sentinel (the camt.052 helper wraps ErrInvalidCAMT052,
+// which would mislabel a 054 document).
+func camt054BalanceDate(b camt052xBal) (time.Time, error) {
+	for _, s := range []string{b.Dt.Dt, b.Dt.DtTm} {
+		if strings.TrimSpace(s) != "" {
+			return parseCAMT053Date(s)
+		}
+	}
+	return time.Time{}, fmt.Errorf("Bal without date")
 }
 
 // camt054AccountIDOf resolves the notification's account identifier:
@@ -411,6 +510,18 @@ func (l *Ledger) camt054TripleCandidatesLocked(e2e string) []camt054TripleCandid
 // move — the report tells the operator what the bank notified and
 // which outstanding items it reconciles.
 //
+// Balances (LG-505): every Bal snapshot the document carries is
+// compared with the ledger balance folded at the same instant, in the
+// camt.053 order (LG-503) — OPBD/CLBD, then PRCD, then ITBD/ITAV,
+// then FWAV/CLAV — in document order within each pass. A disagreement
+// lands in BalanceMismatches and never fails the import: the report
+// is evidence, not a booking. FWAV/CLAV are available balances; the
+// ledger fold is a booked balance, and the two may legitimately differ
+// when holds or credit lines exist — the ITAV precedent (LG-499)
+// applies: a gap is evidence, not a verdict. PRCD is a booked
+// balance, so its comparison carries exactly the OPBD semantics — the
+// same fold, the same report shape, no available-vs-booked caveat.
+//
 // Triple-match: a candidate is the transfer/payout the notification's
 // EndToEndId names (see associatePacs008Locked). The amount must equal
 // the candidate's (amount_mismatch), the currency must equal the
@@ -437,7 +548,7 @@ func (l *Ledger) ImportCAMT054(account AccountID, data []byte, opts CAMT054Impor
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range notifications {
+	for _, n := range notifications.Notifications {
 		if n.Account != account {
 			return nil, fmt.Errorf("%w: notification names account %q, import targets %q", ErrInvalidCAMT054, n.Account, account)
 		}
@@ -463,8 +574,9 @@ func (l *Ledger) ImportCAMT054(account AccountID, data []byte, opts CAMT054Impor
 		DocumentSHA256: key,
 		Account:        account,
 		Items:          []CAMT054MatchItem{},
+		Balances:       append([]CAMT052Balance(nil), notifications.Balances...),
 	}
-	for _, n := range notifications {
+	for _, n := range notifications.Notifications {
 		item := l.matchCAMT054Locked(n, window)
 		switch item.Status {
 		case CAMT054Matched:
@@ -476,9 +588,43 @@ func (l *Ledger) ImportCAMT054(account AccountID, data []byte, opts CAMT054Impor
 		}
 		report.Items = append(report.Items, item)
 	}
+	// Balance comparison passes (LG-505), in the camt.053 order
+	// (LG-503): OPBD/CLBD, then PRCD, then ITBD/ITAV, then
+	// FWAV/CLAV — each compared with the ledger balance folded at
+	// its own Bal instant, in document order within a pass. A
+	// disagreement is reported, never fail-closed.
+	for _, pass := range [][]string{
+		{CAMT052BalanceOPBD, CAMT052BalanceCLBD},
+		{CAMT052BalancePRCD},
+		{CAMT052BalanceITBD, CAMT052BalanceITAV},
+		{CAMT052BalanceFWAV, CAMT052BalanceCLAV},
+	} {
+		for _, b := range notifications.Balances {
+			match := false
+			for _, typ := range pass {
+				if b.Type == typ {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			if got := l.balanceAtTimeLocked(account, b.Currency, b.At); got != b.AmountCents {
+				report.BalanceMismatches = append(report.BalanceMismatches, CAMT052BalanceMismatch{
+					Currency:      b.Currency,
+					ReportedCents: b.AmountCents,
+					LedgerCents:   got,
+					At:            b.At,
+				})
+			}
+		}
+	}
 
 	stored := *report
 	stored.Items = append([]CAMT054MatchItem(nil), report.Items...)
+	stored.Balances = append([]CAMT052Balance(nil), report.Balances...)
+	stored.BalanceMismatches = append([]CAMT052BalanceMismatch(nil), report.BalanceMismatches...)
 	if l.camt054Imports == nil {
 		l.camt054Imports = make(map[string]*CAMT054ImportReport)
 	}

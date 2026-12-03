@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -56,9 +57,13 @@ const testCAMT054Doc = `<?xml version="1.0" encoding="UTF-8"?>
 </Document>`
 
 func TestParseCAMT054(t *testing.T) {
-	ns, err := ParseCAMT054([]byte(testCAMT054Doc))
+	stmt, err := ParseCAMT054([]byte(testCAMT054Doc))
 	if err != nil {
 		t.Fatalf("ParseCAMT054: %v", err)
+	}
+	ns := stmt.Notifications
+	if len(stmt.Balances) != 0 {
+		t.Errorf("got %d balances, want 0 (fixture carries no Bal)", len(stmt.Balances))
 	}
 	if len(ns) != 2 {
 		t.Fatalf("got %d notifications, want 2", len(ns))
@@ -262,6 +267,252 @@ func TestImportCAMT054PayoutAssociation(t *testing.T) {
 	}
 	if report.Items[0].MatchedKind != "payout" || report.Items[0].MatchedID != "po-camt054-1" {
 		t.Errorf("matched = %s/%s", report.Items[0].MatchedKind, report.Items[0].MatchedID)
+	}
+}
+
+// camt054BalXML renders one Ntfctn Bal block: <Bal><Tp><CdOrPrtry>
+// <Cd>TYPE</Cd></CdOrPrtry></Tp><Amt Ccy="USD">AMOUNT</Amt>
+// <CdtDbtInd>IND</CdtDbtInd><Dt><DtTm>AT</DtTm></Dt></Bal>.
+func camt054BalXML(typ, amount, ind, at string) string {
+	return `<Bal><Tp><CdOrPrtry><Cd>` + typ + `</Cd></CdOrPrtry></Tp>` +
+		`<Amt Ccy="USD">` + amount + `</Amt><CdtDbtInd>` + ind + `</CdtDbtInd>` +
+		`<Dt><DtTm>` + at + `</DtTm></Dt></Bal>`
+}
+
+// camt054DocWithBals inserts the given Bal blocks into the shared
+// fixture's Ntfctn (after Acct, before the first Ntry) and rewrites
+// the booking date to today, so the triple-match window stays fresh.
+func camt054DocWithBals(bals ...string) string {
+	doc := camt054DocDated()
+	anchor := "</Acct>"
+	i := strings.Index(doc, anchor)
+	if i < 0 {
+		panic("fixture has no </Acct>")
+	}
+	insertAt := i + len(anchor)
+	return doc[:insertAt] + strings.Join(bals, "") + doc[insertAt:]
+}
+
+// camt054BalAt returns an RFC 3339 instant just after now, so the
+// ledger fold at that instant already includes transfers posted
+// earlier in the test.
+func camt054BalAt() string {
+	return time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+}
+
+func TestParseCAMT054BalancesSevenTypes(t *testing.T) {
+	at := camt054BalAt()
+	doc := camt054DocWithBals(
+		camt054BalXML("OPBD", "500.00", "CRDT", at),
+		camt054BalXML("CLBD", "575.25", "CRDT", at),
+		camt054BalXML("ITBD", "510.00", "CRDT", at),
+		camt054BalXML("ITAV", "505.00", "CRDT", at),
+		camt054BalXML("FWAV", "600.00", "CRDT", at),
+		camt054BalXML("CLAV", "590.00", "CRDT", at),
+		camt054BalXML("PRCD", "450.00", "CRDT", at),
+	)
+	stmt, err := ParseCAMT054([]byte(doc))
+	if err != nil {
+		t.Fatalf("ParseCAMT054: %v", err)
+	}
+	if len(stmt.Notifications) != 2 {
+		t.Fatalf("got %d notifications, want 2", len(stmt.Notifications))
+	}
+	want := []struct {
+		typ    string
+		amount int64
+	}{
+		{"OPBD", 50000}, {"CLBD", 57525}, {"ITBD", 51000}, {"ITAV", 50500},
+		{"FWAV", 60000}, {"CLAV", 59000}, {"PRCD", 45000},
+	}
+	if len(stmt.Balances) != len(want) {
+		t.Fatalf("got %d balances, want %d: %+v", len(stmt.Balances), len(want), stmt.Balances)
+	}
+	wantAt, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		t.Fatalf("parse Bal instant: %v", err)
+	}
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != w.typ || b.Currency != "USD" || b.AmountCents != w.amount || !b.At.Equal(wantAt) {
+			t.Errorf("balances[%d] = %+v, want %s/USD/%d at %s", i, b, w.typ, w.amount, at)
+		}
+	}
+}
+
+func TestParseCAMT054BalanceRejects(t *testing.T) {
+	at := camt054BalAt()
+	good := camt054DocWithBals(camt054BalXML("FWAV", "600.00", "CRDT", at))
+	cases := []struct {
+		name string
+		mut  func(string) string
+	}{
+		{"bad Bal type INFO", func(s string) string {
+			return strings.Replace(s, "<Cd>FWAV</Cd>", "<Cd>INFO</Cd>", 1)
+		}},
+		{"bad Bal type XPCD", func(s string) string {
+			return strings.Replace(s, "<Cd>FWAV</Cd>", "<Cd>XPCD</Cd>", 1)
+		}},
+		{"duplicate CLAV", func(s string) string {
+			return camt054DocWithBals(
+				camt054BalXML("CLAV", "590.00", "CRDT", at),
+				camt054BalXML("CLAV", "591.00", "CRDT", at),
+			)
+		}},
+		{"duplicate ITAV same instant", func(s string) string {
+			return camt054DocWithBals(
+				camt054BalXML("ITAV", "505.00", "CRDT", at),
+				camt054BalXML("ITAV", "506.00", "CRDT", at),
+			)
+		}},
+		{"Bal without date", func(s string) string {
+			return strings.Replace(s, "<Dt><DtTm>"+at+"</DtTm></Dt>", "<Dt></Dt>", 1)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseCAMT054([]byte(tc.mut(good))); !errors.Is(err, ErrInvalidCAMT054) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT054", err)
+			}
+		})
+	}
+}
+
+func TestImportCAMT054BalanceMismatch(t *testing.T) {
+	l := New()
+	if _, err := l.PostTransfer(Transfer{
+		ID:             "xfer-camt054-bal-1",
+		From:           "acct-payer",
+		To:             "acct-notify",
+		AmountCents:    50000,
+		Currency:       "USD",
+		IdempotencyKey: "key-camt054-bal-1",
+	}); err != nil {
+		t.Fatalf("PostTransfer: %v", err)
+	}
+	at := camt054BalAt()
+	// OPBD 400.00 vs ledger 500.00, PRCD 450.00 vs ledger 500.00:
+	// both gaps are reported, in OPBD-then-PRCD order, and the
+	// import itself succeeds — the report is evidence, not a
+	// booking. The notification still triple-matches its transfer.
+	doc := strings.Replace(camt054DocWithBals(
+		camt054BalXML("OPBD", "400.00", "CRDT", at),
+		camt054BalXML("PRCD", "450.00", "CRDT", at),
+	), "xfer-camt054-1", "xfer-camt054-bal-1", 1)
+	report, err := l.ImportCAMT054("acct-notify", []byte(doc), CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054: %v", err)
+	}
+	if len(report.Balances) != 2 {
+		t.Fatalf("got %d balances, want 2", len(report.Balances))
+	}
+	if len(report.BalanceMismatches) != 2 {
+		t.Fatalf("got %d mismatches, want 2: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+	first := report.BalanceMismatches[0]
+	if first.ReportedCents != 40000 || first.LedgerCents != 50000 {
+		t.Errorf("first mismatch = %+v, want reported 40000 / ledger 50000", first)
+	}
+	second := report.BalanceMismatches[1]
+	if second.ReportedCents != 45000 || second.LedgerCents != 50000 {
+		t.Errorf("second mismatch = %+v, want reported 45000 / ledger 50000", second)
+	}
+	if report.Items[0].Status != CAMT054Matched {
+		t.Errorf("first item status = %q, want matched", report.Items[0].Status)
+	}
+	// Re-importing the same document replays the balance report too.
+	dup, err := l.ImportCAMT054("acct-notify", []byte(doc), CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("re-import: %v", err)
+	}
+	if !dup.Duplicate {
+		t.Errorf("re-import: Duplicate = false")
+	}
+	if len(dup.Balances) != 2 || len(dup.BalanceMismatches) != 2 {
+		t.Errorf("re-import balances=%d mismatches=%d, want 2/2", len(dup.Balances), len(dup.BalanceMismatches))
+	}
+}
+
+func TestImportCAMT054AvailableBalanceGapIsEvidence(t *testing.T) {
+	l := New()
+	if _, err := l.PostTransfer(Transfer{
+		ID:             "xfer-camt054-bal-2",
+		From:           "acct-payer",
+		To:             "acct-notify",
+		AmountCents:    50000,
+		Currency:       "USD",
+		IdempotencyKey: "key-camt054-bal-2",
+	}); err != nil {
+		t.Fatalf("PostTransfer: %v", err)
+	}
+	at := camt054BalAt()
+	// FWAV 600.00 is an available balance: the ledger fold is a
+	// booked 500.00, and the gap is evidence, not a verdict — the
+	// import succeeds and the gap is reported, nothing fails.
+	doc := strings.Replace(camt054DocWithBals(
+		camt054BalXML("FWAV", "600.00", "CRDT", at),
+		camt054BalXML("CLAV", "590.00", "CRDT", at),
+	), "xfer-camt054-1", "xfer-camt054-bal-2", 1)
+	report, err := l.ImportCAMT054("acct-notify", []byte(doc), CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054: %v", err)
+	}
+	if len(report.BalanceMismatches) != 2 {
+		t.Fatalf("got %d mismatches, want 2: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+}
+
+func TestImportCAMT054BalanceAgrees(t *testing.T) {
+	l := New()
+	if _, err := l.PostTransfer(Transfer{
+		ID:             "xfer-camt054-bal-3",
+		From:           "acct-payer",
+		To:             "acct-notify",
+		AmountCents:    50000,
+		Currency:       "USD",
+		IdempotencyKey: "key-camt054-bal-3",
+	}); err != nil {
+		t.Fatalf("PostTransfer: %v", err)
+	}
+	at := camt054BalAt()
+	doc := strings.Replace(camt054DocWithBals(
+		camt054BalXML("OPBD", "500.00", "CRDT", at),
+		camt054BalXML("CLBD", "500.00", "CRDT", at),
+	), "xfer-camt054-1", "xfer-camt054-bal-3", 1)
+	report, err := l.ImportCAMT054("acct-notify", []byte(doc), CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054: %v", err)
+	}
+	if len(report.BalanceMismatches) != 0 {
+		t.Errorf("got %d mismatches, want 0: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+	if len(report.Balances) != 2 {
+		t.Errorf("got %d balances, want 2", len(report.Balances))
+	}
+}
+
+func TestImportCAMT054NoBalancesBehavesAsBefore(t *testing.T) {
+	l := New()
+	if _, err := l.PostTransfer(Transfer{
+		ID:             "xfer-camt054-bal-4",
+		From:           "acct-payer",
+		To:             "acct-notify",
+		AmountCents:    50000,
+		Currency:       "USD",
+		IdempotencyKey: "key-camt054-bal-4",
+	}); err != nil {
+		t.Fatalf("PostTransfer: %v", err)
+	}
+	doc := strings.Replace(camt054DocDated(), "xfer-camt054-1", "xfer-camt054-bal-4", 1)
+	report, err := l.ImportCAMT054("acct-notify", []byte(doc), CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054: %v", err)
+	}
+	if len(report.Balances) != 0 || len(report.BalanceMismatches) != 0 {
+		t.Errorf("balances=%d mismatches=%d, want 0/0", len(report.Balances), len(report.BalanceMismatches))
+	}
+	if report.Matched != 1 {
+		t.Errorf("matched=%d, want 1", report.Matched)
 	}
 }
 
