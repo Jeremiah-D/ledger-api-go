@@ -1064,3 +1064,250 @@ func TestImportCAMT052DuplicateKeepsAvailableMismatches(t *testing.T) {
 		t.Error("duplicate report must replay the original balances and available mismatches")
 	}
 }
+
+// --- LG-504: PRCD previously closed balance parsing and comparison (camt.052) ---
+
+func TestParseCAMT052PreviouslyClosedBalance(t *testing.T) {
+	doc := camt052Doc("RPT-PRCD", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", "2026-10-05"),
+			camt052BalDtTm("PRCD", "90.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	stmt, err := ParseCAMT052([]byte(doc))
+	if err != nil {
+		t.Fatalf("ParseCAMT052: %v", err)
+	}
+	if len(stmt.Balances) != 2 {
+		t.Fatalf("parsed %d balances, want OPBD + PRCD", len(stmt.Balances))
+	}
+	want := []struct {
+		typ    string
+		amount int64
+		at     time.Time
+	}{
+		{CAMT052BalanceOPBD, 0, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)},
+		{CAMT052BalancePRCD, 9000, time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC)},
+	}
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != w.typ || b.Currency != "EUR" || b.AmountCents != w.amount || !b.At.Equal(w.at) {
+			t.Errorf("balances[%d] = %+v, want %s/EUR/%d at %v", i, b, w.typ, w.amount, w.at)
+		}
+	}
+
+	// PRCD joins the accepted types, but the strict reader stays
+	// strict: an unknown type still rejects the document — INFO and
+	// XPCD are not balance types this import understands.
+	good := doc
+	cases := []struct {
+		name string
+		mut  func(string) string
+	}{
+		{"bad Bal type INFO", func(s string) string {
+			return strings.Replace(s, "<Cd>PRCD</Cd>", "<Cd>INFO</Cd>", 1)
+		}},
+		{"bad Bal type XPCD", func(s string) string {
+			return strings.Replace(s, "<Cd>PRCD</Cd>", "<Cd>XPCD</Cd>", 1)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseCAMT052([]byte(tc.mut(good))); !errors.Is(err, ErrInvalidCAMT052) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT052", err)
+			}
+		})
+	}
+}
+
+func TestParseCAMT052PreviouslyClosedBalanceDuplicate(t *testing.T) {
+	// PRCD is one per currency, like OPBD/CLBD: two PRCD rows for
+	// EUR reject the document, even at different instants.
+	dup := camt052Doc("RPT-PRCD-DUP", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("PRCD", "90.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("PRCD", "95.00", "EUR", "CRDT", "2026-10-05T11:00:00Z"),
+		},
+		camt053BalanceNtry("2026-10-05"))
+	if _, err := ParseCAMT052([]byte(dup)); !errors.Is(err, ErrInvalidCAMT052) {
+		t.Fatalf("duplicate PRCD: err = %v, want ErrInvalidCAMT052", err)
+	}
+}
+
+func TestImportCAMT052PreviouslyClosedBalanceAgrees(t *testing.T) {
+	l, acct, base := seedCAMT052BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// The seeded row posts at 12:00, so the ledger folds to 0.00
+	// before it: an OPBD at the day's start and a PRCD at 09:00,
+	// both claiming 0.00, agree.
+	doc := camt052Doc("RPT-PRCD-AGREE", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("PRCD", "0.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.Balances) != 2 {
+		t.Fatalf("balances = %d, want OPBD+PRCD", len(rep.Balances))
+	}
+	if b := rep.Balances[1]; b.Type != CAMT052BalancePRCD || b.AmountCents != 0 {
+		t.Errorf("balances[1] = %+v, want PRCD/EUR/0", b)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (both opening anchors agree)", rep.BalanceMismatches)
+	}
+}
+
+func TestImportCAMT052PRCDMismatchOnly(t *testing.T) {
+	l, acct, base := seedCAMT052BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// The OPBD agrees (0.00 at the report start); the PRCD claims
+	// 55.55 at 15:00 while the ledger folds to 100.00 — exactly one
+	// mismatch, stamped at the PRCD instant, and the import does
+	// not fail.
+	doc := camt052Doc("RPT-PRCD", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("PRCD", "55.55", "EUR", "CRDT", "2026-10-05T15:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if rep.Matched != 1 {
+		t.Fatalf("matched = %d, want 1", rep.Matched)
+	}
+	if len(rep.BalanceMismatches) != 1 {
+		t.Fatalf("balance mismatches = %+v, want exactly the PRCD gap", rep.BalanceMismatches)
+	}
+	m := rep.BalanceMismatches[0]
+	if m.Currency != "EUR" || m.ReportedCents != 5555 || m.LedgerCents != 10000 {
+		t.Errorf("mismatch = %+v, want EUR reported 5555 ledger 10000", m)
+	}
+	if want := time.Date(2026, 10, 5, 15, 0, 0, 0, time.UTC); !m.At.Equal(want) {
+		t.Errorf("mismatch At = %v, want %v (the PRCD instant)", m.At, want)
+	}
+}
+
+func TestImportCAMT052DualOpeningAnchors(t *testing.T) {
+	l, acct, base := seedCAMT052BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// Both anchors agree: OPBD 0.00 at the start, PRCD 0.00 at
+	// 09:00 (before the seeded row) — no mismatch.
+	agree := camt052Doc("RPT-DUAL-AGREE", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("PRCD", "0.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT052(acct, []byte(agree), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052 (agree): %v", err)
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none (both anchors agree)", rep.BalanceMismatches)
+	}
+
+	// Both anchors disagree at the same instant: OPBD claims 10.00
+	// at the day's start and PRCD claims 55.55 at midnight too —
+	// the ledger folds to 0.00 at that instant, so both gaps are
+	// reported, OPBD first.
+	disagree := camt052Doc("RPT-DUAL-GAP", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "10.00", "EUR", "CRDT", day),
+			camt052BalDtTm("PRCD", "55.55", "EUR", "CRDT", "2026-10-05T00:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err = l.ImportCAMT052(acct, []byte(disagree), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052 (disagree): %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("balance mismatches = %+v, want the OPBD gap and the PRCD gap", rep.BalanceMismatches)
+	}
+	want := []struct {
+		reported int64
+		ledger   int64
+		at       time.Time
+	}{
+		{1000, 0, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)},
+		{5555, 0, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)},
+	}
+	for i, w := range want {
+		m := rep.BalanceMismatches[i]
+		if m.Currency != "EUR" || m.ReportedCents != w.reported || m.LedgerCents != w.ledger || !m.At.Equal(w.at) {
+			t.Errorf("mismatches[%d] = %+v, want EUR reported %d ledger %d at %v", i, m, w.reported, w.ledger, w.at)
+		}
+	}
+}
+
+func TestImportCAMT052PRCDMultiCurrency(t *testing.T) {
+	l, acct, base := seedCAMT052BalanceLedger(t)
+	mustPostOFX(t, l, "b-usd", acct, "equity", 5000, "USD", base)
+	day := base.Format("2006-01-02")
+	// One previously closed snapshot per currency, both wrong at
+	// 09:00 (before the seeded rows): two mismatches in document
+	// order, each against its own currency's fold.
+	doc := camt052Doc("RPT-PRCD-MC", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052BalDtTm("PRCD", "10.00", "EUR", "CRDT", "2026-10-05T09:00:00Z"),
+			camt052BalDtTm("PRCD", "7.00", "USD", "CRDT", "2026-10-05T09:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.BalanceMismatches) != 2 {
+		t.Fatalf("balance mismatches = %+v, want 2", rep.BalanceMismatches)
+	}
+	want := []struct {
+		ccy      string
+		reported int64
+		ledger   int64
+	}{
+		{"EUR", 1000, 0},
+		{"USD", 700, 0},
+	}
+	for i, w := range want {
+		m := rep.BalanceMismatches[i]
+		if m.Currency != w.ccy || m.ReportedCents != w.reported || m.LedgerCents != w.ledger {
+			t.Errorf("mismatches[%d] = %+v, want %s reported %d ledger %d", i, m, w.ccy, w.reported, w.ledger)
+		}
+		if wantAt := time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC); !m.At.Equal(wantAt) {
+			t.Errorf("mismatches[%d] At = %v, want the 09:00 PRCD instant", i, m.At)
+		}
+	}
+}
+
+func TestImportCAMT052NoPreviouslyClosedBalance(t *testing.T) {
+	l, acct, base := seedCAMT052BalanceLedger(t)
+	day := base.Format("2006-01-02")
+	// An OPBD/CLBD-only report behaves exactly as before: the two
+	// snapshots compare as in LG-496 and no PRCD row appears.
+	doc := camt052Doc("RPT-NOPRCD", "IBAN:DE89370400440532013000",
+		[]string{
+			camt052Bal("OPBD", "0.00", "EUR", "CRDT", day),
+			camt052BalDtTm("CLBD", "100.00", "EUR", "CRDT", "2026-10-05T14:00:00Z"),
+		},
+		camt053BalanceNtry(day))
+	rep, err := l.ImportCAMT052(acct, []byte(doc), CAMT053ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT052: %v", err)
+	}
+	if len(rep.Balances) != 2 {
+		t.Fatalf("balances = %d, want OPBD+CLBD", len(rep.Balances))
+	}
+	for _, b := range rep.Balances {
+		if b.Type == CAMT052BalancePRCD {
+			t.Errorf("balances = %+v, want no PRCD snapshot", rep.Balances)
+		}
+	}
+	if len(rep.BalanceMismatches) != 0 {
+		t.Errorf("balance mismatches = %+v, want none", rep.BalanceMismatches)
+	}
+}

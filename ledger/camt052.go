@@ -69,8 +69,8 @@ type CAMT052ReportOptions struct {
 // the camt.053 import, LG-502 on the camt.052 import too) and the
 // previously closed (PRCD) booked balance a bank stamps as the prior
 // period's closing anchor when it re-issues a statement or opens a
-// new period (LG-503 on the camt.053 import; the camt.052 side is a
-// later item).
+// new period (LG-503 on the camt.053 import; LG-504 on the camt.052
+// import too).
 const (
 	CAMT052BalanceOPBD = "OPBD"
 	CAMT052BalanceCLBD = "CLBD"
