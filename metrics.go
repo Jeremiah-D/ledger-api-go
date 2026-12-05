@@ -557,6 +557,9 @@ type Metrics struct {
 	// SARFiledTotal counts SAR filings completed by POST
 	// /compliance/sar/{id}/file (LG-188).
 	SARFiledTotal atomic.Uint64
+	// LargeTxFiledTotal counts large-transaction (CTR) filings completed
+	// by POST /compliance/large-tx-reports/file (LG-511).
+	LargeTxFiledTotal atomic.Uint64
 	// TransfersTotal counts POST /transfers requests received (all attempts,
 	// including duplicates and rejected payloads).
 	TransfersTotal atomic.Uint64
@@ -1577,6 +1580,9 @@ func (m *Metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	writeCounter(&sb, "ledger_sar_filed_total",
 		"Total suspicious-activity report filings completed by POST /compliance/sar/{id}/file.",
 		m.SARFiledTotal.Load())
+	writeCounter(&sb, "ledger_large_tx_filed_total",
+		"Total large-transaction (CTR) report filings completed by POST /compliance/large-tx-reports/file.",
+		m.LargeTxFiledTotal.Load())
 	writeCounter(&sb, "ledger_transfers_total",
 		"Total POST /transfers requests received.", m.TransfersTotal.Load())
 	writeCounter(&sb, "ledger_transfer_idempotency_hits_total",

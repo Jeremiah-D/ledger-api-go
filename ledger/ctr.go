@@ -1,6 +1,10 @@
 package ledger
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -46,6 +50,13 @@ var (
 	// is not positive: a zero threshold would report every flow, which
 	// is a configuration bug, not a reporting policy.
 	ErrInvalidLargeTxThreshold = errors.New("ledger: large-transaction threshold must be positive")
+	// ErrLargeTxReportNotFound is returned by FileLargeTxReport /
+	// GetLargeTxReport when no generated report matches the (account,
+	// currency, day, direction) key. 404-class.
+	ErrLargeTxReportNotFound = errors.New("ledger: large-transaction report not found")
+	// ErrLargeTxAlreadyFiled is returned by FileLargeTxReport on an
+	// already-filed report: filed reports are immutable. 409-class.
+	ErrLargeTxAlreadyFiled = errors.New("ledger: large-transaction report already filed")
 )
 
 // LargeTxDirection is the flow side a report covers.
@@ -66,6 +77,17 @@ type LargeTxThreshold struct {
 	ThresholdCents int64  `json:"threshold_cents"`
 }
 
+// LargeTxReportStatus is a generated report's lifecycle state.
+type LargeTxReportStatus string
+
+const (
+	// LargeTxGenerated is a generated report: assembled, not yet filed.
+	LargeTxGenerated LargeTxReportStatus = "generated"
+	// LargeTxFiled is a filed report: immutable and hash-sealed into
+	// the audit chain.
+	LargeTxFiled LargeTxReportStatus = "filed"
+)
+
 // LargeTxReport is one generated large-transaction report entry.
 type LargeTxReport struct {
 	// Account is the reported account; Day is the UTC "2006-01-02" the
@@ -75,6 +97,8 @@ type LargeTxReport struct {
 	Currency string           `json:"currency"`
 	// Direction is inflow (debit legs) or outflow (credit legs).
 	Direction LargeTxDirection `json:"direction"`
+	// Status is the report's lifecycle state: generated, then filed.
+	Status LargeTxReportStatus `json:"status"`
 	// AmountCents is the day's total flow on that side, in Currency.
 	AmountCents int64 `json:"amount_cents"`
 	// ThresholdCents is the threshold that fired, in Currency.
@@ -92,6 +116,14 @@ type LargeTxReport struct {
 	RateVersion uint64 `json:"rate_version,omitempty"`
 	// GeneratedAt is when the report was first generated.
 	GeneratedAt time.Time `json:"generated_at"`
+	// FiledAt is set when the report moves to filed; nil on generated
+	// reports.
+	FiledAt *time.Time `json:"filed_at,omitempty"`
+	// ContentHash is the hex SHA-256 seal of the filed report's
+	// canonical JSON; empty on generated reports. It is also carried
+	// on the large_tx_filed audit event, sealing the filing into the
+	// audit chain.
+	ContentHash string `json:"content_hash,omitempty"`
 	// Duplicate is true when this call replayed an already-generated
 	// report instead of generating it.
 	Duplicate bool `json:"duplicate,omitempty"`
@@ -394,6 +426,7 @@ func (l *Ledger) GenerateLargeTxReports(day string) ([]LargeTxReport, error) {
 				Day:            day,
 				Currency:       k.currency,
 				Direction:      side.direction,
+				Status:         LargeTxGenerated,
 				AmountCents:    side.amount,
 				ThresholdCents: threshold,
 				ReportCurrency: reportCurrency,
@@ -471,6 +504,106 @@ func (l *Ledger) GenerateLargeTxReports(day string) ([]LargeTxReport, error) {
 		return out[i].Direction < out[j].Direction
 	})
 	return out, nil
+}
+
+// largeTxContentHash seals a filed report: SHA-256 over its canonical
+// JSON (encoding/json with HTML escaping disabled, the export.go
+// CanonicalJSON precedent — the report struct tree contains no maps, so
+// the encoding is deterministic). ContentHash itself is zeroed before
+// hashing, so the seal is verifiable against the stored report: hash the
+// stored report with its content_hash cleared and the seal must match.
+// The seal covers the filed state — Status filed and FiledAt — anchoring
+// the filing instant's content.
+func largeTxContentHash(rep LargeTxReport) string {
+	rep.ContentHash = ""
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rep); err != nil {
+		// The report is JSON-marshalable by construction (plain
+		// struct); a marshal failure here would be a programming bug,
+		// and failing open would seal a wrong hash. Panic, loudly.
+		panic(fmt.Sprintf("ledger: large-tx content hash marshal failed: %v", err))
+	}
+	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// FileLargeTxReport moves a generated report to filed. Filed reports are
+// immutable: filing twice is rejected, and there is no update path.
+// Filing seals the report with a SHA-256 content hash and emits a
+// large_tx_filed audit event carrying the four-part key and that hash,
+// sealing the filing into the audit log's hash chain (tamper-evident).
+// Like every mutating ledger operation, the caller-visible effect is
+// atomic under the write lock. Filing is a lifecycle seal, not a
+// submission format: it records that the report was delivered to the
+// regulator, the way FileSAR does for suspicious-activity reports — the
+// two filings are orthogonal (large-transaction vs suspicious-activity).
+func (l *Ledger) FileLargeTxReport(account AccountID, day, currency string, direction LargeTxDirection) (LargeTxReport, error) {
+	if account == "" {
+		return LargeTxReport{}, ErrLargeTxReportNotFound
+	}
+	cur, err := normalizeCurrency(currency)
+	if err != nil {
+		return LargeTxReport{}, err
+	}
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return LargeTxReport{}, ErrLargeTxReportNotFound
+	}
+	key := largeTxReportKey{account: account, currency: cur, day: day, direction: direction}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rep, ok := l.largeTxReports[key]
+	if !ok {
+		return LargeTxReport{}, ErrLargeTxReportNotFound
+	}
+	if rep.Status == LargeTxFiled {
+		return LargeTxReport{}, ErrLargeTxAlreadyFiled
+	}
+	now := time.Now()
+	rep.Status = LargeTxFiled
+	rep.FiledAt = &now
+	rep.ContentHash = largeTxContentHash(rep)
+	l.largeTxReports[key] = rep
+	l.emitAudit(AuditEvent{
+		Op:            "large_tx_filed",
+		Actor:         "FileLargeTxReport",
+		TraceID:       fmt.Sprintf("ctr-filed/%s/%s/%s/%s", day, account, cur, direction),
+		VersionBefore: l.version,
+		VersionAfter:  l.version,
+		Accounts:      []AccountID{account},
+		Details: map[string]any{
+			"account":      string(account),
+			"day":          day,
+			"currency":     cur,
+			"direction":    string(direction),
+			"amount_cents": rep.AmountCents,
+			"content_hash": rep.ContentHash,
+		},
+	})
+	return rep, nil
+}
+
+// GetLargeTxReport returns the generated report for the (account,
+// currency, day, direction) key, or false when no report was generated
+// for it. The report is a value copy: callers can never mutate the
+// stored original — the filed-immutability guarantee.
+func (l *Ledger) GetLargeTxReport(account AccountID, day, currency string, direction LargeTxDirection) (LargeTxReport, bool) {
+	if account == "" {
+		return LargeTxReport{}, false
+	}
+	cur, err := normalizeCurrency(currency)
+	if err != nil {
+		return LargeTxReport{}, false
+	}
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return LargeTxReport{}, false
+	}
+	key := largeTxReportKey{account: account, currency: cur, day: day, direction: direction}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	rep, ok := l.largeTxReports[key]
+	return rep, ok
 }
 
 // largeTxReportsForDayLocked returns the stored reports for one UTC day,

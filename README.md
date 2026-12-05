@@ -10821,6 +10821,18 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
 - `ledger_large_tx_reports_total` counts newly generated reports (replays
   excluded); the reconcile report's `large_tx_reports` section discloses
   the report day's generated rows.
+- `POST /compliance/large-tx-reports/file` moves a generated report to
+  `filed` — the compliance officer's mark that the report was delivered
+  to the regulator. Filed reports are immutable (refiling is `409`,
+  unknown reports are `404`); filing seals the report with a SHA-256
+  content hash over its canonical JSON (status `filed` + `filed_at`
+  included, so the hash anchors the delivered content at the filing
+  instant) and emits a `large_tx_filed` audit event carrying the
+  (account, currency, day, direction) key and the hash.
+  `ledger_large_tx_filed_total` counts completed filings. Filing is a
+  lifecycle seal, not a submission format — like `POST
+  /compliance/sar/{id}/file` for suspicious-activity reports, which it
+  mirrors; the two filings are orthogonal.
 
 ### Suspicious-activity report drafts (SAR/STR)
 

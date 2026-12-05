@@ -16033,6 +16033,69 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// largeTxFileRequest is the body of POST
+// /compliance/large-tx-reports/file: the four-part key of the generated
+// report to file.
+type largeTxFileRequest struct {
+	Account   string `json:"account"`
+	Day       string `json:"day"`
+	Currency  string `json:"currency"`
+	Direction string `json:"direction"`
+}
+
+// handleFileLargeTxReport implements POST
+// /compliance/large-tx-reports/file: it moves a generated
+// large-transaction (CTR) report to filed. Filed reports are immutable
+// (409 on a second filing) and the filing is sealed into the audit chain
+// as a large_tx_filed event carrying the report's content hash, so a
+// compliance officer can mark a report delivered to the regulator and
+// anchor the delivered content.
+//
+//	curl -s -X POST localhost:8080/compliance/large-tx-reports/file \
+//	  -d '{"account":"A","day":"2026-10-15","currency":"USD","direction":"inflow"}'
+func (s *server) handleFileLargeTxReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	defer r.Body.Close()
+
+	// Bound the body like every other POST endpoint and decode strictly:
+	// unknown fields fail fast.
+	r.Body = http.MaxBytesReader(w, r.Body, s.MaxBodyBytes())
+	var req largeTxFileRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: unexpected trailing data"})
+		return
+	}
+
+	rep, err := s.ledgerFor(r).FileLargeTxReport(ledger.AccountID(req.Account), req.Day, req.Currency, ledger.LargeTxDirection(req.Direction))
+	if err != nil {
+		switch {
+		case errors.Is(err, ledger.ErrLargeTxReportNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrLargeTxAlreadyFiled):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
+		return
+	}
+	s.metrics.LargeTxFiledTotal.Add(1)
+	writeJSON(w, http.StatusOK, rep)
+}
+
 // sarDraftRequest is the body of POST /compliance/sar/draft. Since/Until
 // are RFC3339 timestamps bounding the drafting window (max 31 days).
 type sarDraftRequest struct {
@@ -16773,6 +16836,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /reconcile", s.handleReconcile)
 	mux.HandleFunc("POST /reconcile/export", s.handleReconcileExport)
 	mux.HandleFunc("POST /compliance/large-tx-reports", s.handleLargeTxReports)
+	mux.HandleFunc("POST /compliance/large-tx-reports/file", s.handleFileLargeTxReport)
 	mux.HandleFunc("POST /compliance/sar/draft", s.handleDraftSAR)
 	mux.HandleFunc("POST /compliance/sar/{id}/file", s.handleFileSAR)
 	mux.HandleFunc("GET /compliance/sar/{id}", s.handleGetSAR)
