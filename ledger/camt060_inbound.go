@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -48,8 +50,11 @@ import (
 //     keyed by MsgId) plus one hash-chained
 //     `camt060_request_received` audit event carrying the MsgId and
 //     the window. Registering is not answering: no report is
-//     generated here — the reply still goes through the existing
-//     ExportCAMT052/053/054, triggered by the operator.
+//     generated here — the answer is FulfillCAMT060Request (LG-512),
+//     which renders the requested window through ExportCAMT052 (a
+//     camt.060 is answered with a 052 intraday report) and records
+//     only the report's SHA-256 digest, length, and fulfillment
+//     time, never the report text.
 //   - Idempotency is the GrpHdr MsgId (the camt.026 replay
 //     convention): re-applying the same document returns the
 //     stored result with Duplicate set, no second audit event. A
@@ -76,6 +81,11 @@ var (
 	// another window, another RptgReq Id): one message ID names
 	// one request. It is a 422-class error.
 	ErrCAMT060MsgIDConflict = errors.New("ledger: camt.060 MsgId already applied to a different request")
+	// ErrUnknownCAMT060Request is returned by
+	// FulfillCAMT060Request when no request was ever applied
+	// under the given GrpHdr MsgId: there is nothing to answer.
+	// It is a 404-class error.
+	ErrUnknownCAMT060Request = errors.New("ledger: unknown camt.060 request")
 )
 
 // CAMT060Request is the parsed customer-sent ISO 20022
@@ -129,6 +139,18 @@ type CAMT060ApplyResult struct {
 	Duplicate bool `json:"duplicate"`
 	// ReceivedAt is the receipt time of the first application.
 	ReceivedAt time.Time `json:"received_at"`
+	// FulfilledAt is the time the request was first answered by
+	// FulfillCAMT060Request (LG-512); zero while unfulfilled.
+	FulfilledAt time.Time `json:"fulfilled_at,omitempty"`
+	// ReportSHA256 is the hex SHA-256 digest of the camt.052
+	// report the fulfillment generated; empty while unfulfilled.
+	// The record stores the digest only, never the report text —
+	// the digest is the reproducible credential that the request
+	// was answered with exactly that report.
+	ReportSHA256 string `json:"report_sha256,omitempty"`
+	// ReportLength is the byte length of the generated report;
+	// zero while unfulfilled.
+	ReportLength int `json:"report_length,omitempty"`
 }
 
 // camt060inDocument is the wire shape ParseCAMT060 accepts:
@@ -260,7 +282,7 @@ func ParseCAMT060(data []byte) (*CAMT060Request, error) {
 // 404-class sentinel) — the request is about an account the ledger
 // cannot identify. Registering is not answering: no report is
 // generated, no ExportCAMT052/053/054 is triggered; the reply is
-// the operator's to send.
+// the operator's to send, through FulfillCAMT060Request (LG-512).
 //
 // Idempotency is the GrpHdr MsgId: re-applying the same document
 // returns the stored result with Duplicate set, no second audit
@@ -356,4 +378,172 @@ func (l *Ledger) GetCAMT060Request(msgID string) (CAMT060ApplyResult, bool) {
 		return CAMT060ApplyResult{}, false
 	}
 	return rec, true
+}
+
+// CAMT060FulfillResult is the recorded outcome of answering one
+// registered camt.060 request: the request it answers, the report
+// credential (SHA-256 digest + length + fulfillment time), and
+// whether this call generated the report or replayed the stored
+// credential. Report carries the freshly generated camt.052 bytes
+// on the first fulfillment only — it is nil on replay, because the
+// report text is never persisted: the journal moves, so a
+// regenerated report would describe a different journal state than
+// the one that was answered with, and the stored digest is the only
+// reproducible credential that the request was answered with
+// exactly that report.
+type CAMT060FulfillResult struct {
+	// MsgID is the request's GrpHdr/MsgId.
+	MsgID string `json:"msg_id"`
+	// RequestID is the request's RptgReq/Id.
+	RequestID string `json:"request_id,omitempty"`
+	// Account is the resolved internal account ID.
+	Account AccountID `json:"account"`
+	// IBAN is the normalized IBAN the document named.
+	IBAN string `json:"iban"`
+	// HasWindow, FromDate, and ToDate are the requested reporting
+	// period, as parsed.
+	HasWindow bool      `json:"has_window"`
+	FromDate  time.Time `json:"from_date,omitempty"`
+	ToDate    time.Time `json:"to_date,omitempty"`
+	// Duplicate reports an idempotent replay: the request was
+	// already fulfilled, so the stored credential is returned and
+	// nothing is regenerated — no second report, no second audit
+	// event.
+	Duplicate bool `json:"duplicate"`
+	// FulfilledAt is the time the report was first generated.
+	FulfilledAt time.Time `json:"fulfilled_at"`
+	// ReportSHA256 is the hex SHA-256 digest of the generated
+	// camt.052 report.
+	ReportSHA256 string `json:"report_sha256"`
+	// ReportLength is the byte length of the generated report.
+	ReportLength int `json:"report_length"`
+	// Report is the generated camt.052 document, present only on
+	// the first fulfillment. It is excluded from JSON: the HTTP
+	// layer answers with the credential record, and the report
+	// text itself is never stored.
+	Report []byte `json:"-"`
+}
+
+// FulfillCAMT060Request answers a registered customer camt.060
+// Account Reporting Request (LG-512): the answering half of the
+// camt.060 family, the mirror of ApplyCAMT060Request's registration.
+// The request is looked up by its GrpHdr MsgId — an unknown MsgId
+// is ErrUnknownCAMT060Request (404-class): there is nothing to
+// answer. The answer is always a camt.052 intraday report
+// (ExportCAMT052): a camt.060 names no report type, and the 052 is
+// the standing answer for a reporting request; 053/054 are never
+// substituted.
+//
+// Window semantics, decided here (the backlog item leaves the
+// unbounded default to this round): the requested window is used
+// as-is when given — Since is FrDtTm, Until is ToDtTm. A window
+// with only a start is open-ended, so Until is now. A request with
+// no window is unbounded: Since is the Unix epoch (the whole
+// history the ledger holds) and Until is now. A window whose start
+// is not before now cannot produce a report yet and fails with the
+// export's validation error.
+//
+// The first fulfillment generates the report, records its SHA-256
+// digest + length + fulfillment time in the stored record, and
+// writes one hash-chained `camt060_request_fulfilled` audit event
+// carrying the MsgId, RequestID, and digest. It moves no money: no
+// journal rows, no version bump. Replaying the same MsgId returns
+// the stored credential with Duplicate set — the report is not
+// regenerated, because the journal has moved since and a fresh
+// report would not be the report that was answered with. The record
+// stores the digest only, never the report text. A concurrent
+// second fulfiller loses the same way: only one generation and one
+// audit event per MsgId.
+func (l *Ledger) FulfillCAMT060Request(msgID, actor string) (*CAMT060FulfillResult, error) {
+	if strings.TrimSpace(msgID) == "" {
+		return nil, fmt.Errorf("%w: missing GrpHdr/MsgId", ErrUnknownCAMT060Request)
+	}
+	if actor == "" {
+		actor = "FulfillCAMT060Request"
+	}
+	l.mu.RLock()
+	rec, ok := l.camt060Requests[msgID]
+	l.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: MsgId %q", ErrUnknownCAMT060Request, msgID)
+	}
+	if rec.ReportSHA256 != "" {
+		return fulfillResultFromRecord(rec, true), nil
+	}
+	// The window, with the unbounded defaults: a request with no
+	// window asks for the whole history the ledger holds, and an
+	// open-ended window runs to now.
+	since := time.Unix(0, 0).UTC()
+	if rec.HasWindow && !rec.FromDate.IsZero() {
+		since = rec.FromDate
+	}
+	until := time.Now().UTC()
+	if rec.HasWindow && !rec.ToDate.IsZero() {
+		until = rec.ToDate
+	}
+	// ExportCAMT052 takes the read lock itself, so the generation
+	// runs outside the write lock held for the store below.
+	doc, err := l.ExportCAMT052(CAMT052ReportOptions{
+		Account: rec.Account,
+		RptID:   "camt052-fulfill-" + msgID,
+		Since:   since,
+		Until:   until,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(doc)
+	digest := hex.EncodeToString(sum[:])
+	now := time.Now().UTC()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// A concurrent fulfiller may have won the race while this
+	// report was being generated: the stored credential wins,
+	// and this generation is discarded — one generation and one
+	// audit event per MsgId.
+	if cur, ok := l.camt060Requests[msgID]; ok && cur.ReportSHA256 != "" {
+		return fulfillResultFromRecord(cur, true), nil
+	}
+	rec.FulfilledAt = now
+	rec.ReportSHA256 = digest
+	rec.ReportLength = len(doc)
+	l.camt060Requests[msgID] = rec
+	l.emitAudit(AuditEvent{
+		Op:            "camt060_request_fulfilled",
+		Actor:         actor,
+		TraceID:       msgID,
+		VersionBefore: l.version,
+		VersionAfter:  l.version,
+		Accounts:      []AccountID{rec.Account},
+		Details: map[string]any{
+			"msg_id":        msgID,
+			"request_id":    rec.RequestID,
+			"account":       string(rec.Account),
+			"report_sha256": digest,
+			"report_length": len(doc),
+			"fulfilled_at":  now.Format(time.RFC3339),
+		},
+	})
+	out := fulfillResultFromRecord(rec, false)
+	out.Report = doc
+	return out, nil
+}
+
+// fulfillResultFromRecord renders the stored fulfillment record as
+// the fulfill result: the report bytes ride along only when the
+// caller generated them (duplicate is false).
+func fulfillResultFromRecord(rec CAMT060ApplyResult, duplicate bool) *CAMT060FulfillResult {
+	return &CAMT060FulfillResult{
+		MsgID:        rec.MsgID,
+		RequestID:    rec.RequestID,
+		Account:      rec.Account,
+		IBAN:         rec.IBAN,
+		HasWindow:    rec.HasWindow,
+		FromDate:     rec.FromDate,
+		ToDate:       rec.ToDate,
+		Duplicate:    duplicate,
+		FulfilledAt:  rec.FulfilledAt,
+		ReportSHA256: rec.ReportSHA256,
+		ReportLength: rec.ReportLength,
+	}
 }

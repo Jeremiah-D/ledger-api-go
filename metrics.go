@@ -507,6 +507,11 @@ type Metrics struct {
 	// including rejected requests (see ledger.ApplyCAMT060Request,
 	// LG-510).
 	CAMT060Applies atomic.Uint64
+	// CAMT060Fulfills counts POST /exports/camt060/fulfill ISO
+	// 20022 camt.060 account reporting request fulfill requests
+	// served, including rejected requests (see
+	// ledger.FulfillCAMT060Request, LG-512).
+	CAMT060Fulfills atomic.Uint64
 	// CAMT057Exports counts GET /exports/camt057 ISO 20022 camt.057
 	// notification to receive export requests served, including
 	// rejected exports (see ledger.ExportCAMT057, LG-403).
@@ -1547,6 +1552,8 @@ func (m *Metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		"Total GET /exports/camt060 ISO 20022 camt.060 account reporting request exports served, including rejected exports.", m.CAMT060Exports.Load())
 	writeCounter(&sb, "ledger_camt060_applies_total",
 		"Total POST /exports/camt060/apply ISO 20022 camt.060 account reporting request apply requests served, including rejected requests.", m.CAMT060Applies.Load())
+	writeCounter(&sb, "ledger_camt060_fulfills_total",
+		"Total POST /exports/camt060/fulfill ISO 20022 camt.060 account reporting request fulfill requests served, including rejected requests.", m.CAMT060Fulfills.Load())
 	writeCounter(&sb, "ledger_camt057_exports_total",
 		"Total GET /exports/camt057 ISO 20022 camt.057 notification to receive exports served, including rejected exports.", m.CAMT057Exports.Load())
 	writeCounter(&sb, "ledger_camt058_exports_total",

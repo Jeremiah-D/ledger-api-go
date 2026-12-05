@@ -6113,6 +6113,71 @@ func (s *server) handleCAMT060Apply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// camt060FulfillRequest is the JSON body of POST
+// /exports/camt060/fulfill: the GrpHdr MsgId of the registered
+// request to answer.
+type camt060FulfillRequest struct {
+	MsgID string `json:"msg_id"`
+}
+
+// handleCAMT060Fulfill implements POST /exports/camt060/fulfill
+// (LG-512): answers a registered customer camt.060 Account
+// Reporting Request (see ledger.FulfillCAMT060Request): the
+// operator's reply to the ask the ledger registered under POST
+// /exports/camt060/apply. The answer is a camt.052 intraday report
+// over the requested window (unbounded when the request named no
+// window); the response is the fulfillment record — MsgId,
+// RequestID, account, the report's SHA-256 digest, its length, and
+// the fulfillment time — not the report text, which the ledger
+// never stores. Re-fulfilling the same MsgId is idempotent: the
+// stored credential comes back with `duplicate: true` and nothing
+// is regenerated. Error mapping: a malformed body or a missing
+// MsgId is a 400; a MsgId never applied is a 404; a window that
+// cannot produce a report yet is a 400. The operator identity comes
+// from the x-ledger-actor header, like the other operator actions.
+func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
+	s.metrics.CAMT060Fulfills.Add(1)
+	r.Body = http.MaxBytesReader(w, r.Body, s.MaxBodyBytes())
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var req camt060FulfillRequest
+	if err := dec.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: unexpected trailing data"})
+		return
+	}
+	if strings.TrimSpace(req.MsgID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "msg_id is required"})
+		return
+	}
+	actx, ok := s.actorCtx(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.ledgerFor(r).FulfillCAMT060Request(req.MsgID, ledger.ActorFromContext(actx))
+	if err != nil {
+		switch {
+		case errors.Is(err, ledger.ErrUnknownCAMT060Request):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrInvalidCAMT052Report):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		default:
+			log.Printf("ledger-api-go: POST /exports/camt060/fulfill: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "fulfilling camt.060 request failed"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // handleSnapshotExport implements GET /exports/snapshot (LG-383): a
 // JSONL disaster-recovery snapshot export (see
 // ledger.ExportSnapshot, whose inverse is ledger.ImportSnapshot). The
@@ -17043,6 +17108,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/camt054", s.handleCAMT054Export)
 	mux.HandleFunc("GET /exports/camt060", s.handleCAMT060Export)
 	mux.HandleFunc("POST /exports/camt060/apply", s.handleCAMT060Apply)
+	mux.HandleFunc("POST /exports/camt060/fulfill", s.handleCAMT060Fulfill)
 	mux.HandleFunc("GET /exports/snapshot", s.handleSnapshotExport)
 	mux.HandleFunc("GET /exports/mt940", s.handleMT940Export)
 	mux.HandleFunc("GET /exports/mt950", s.handleMT950Export)

@@ -9572,10 +9572,25 @@ Semantics:
   resolved to the account by its IBAN, and registered under its
   `GrpHdr` MsgId with a `camt060_request_received` audit event
   carrying the MsgId and the window. Registering is not answering:
-  no report is generated here, and the reply still goes through
-  `ExportCAMT052/053/054`, triggered by the operator. No automatic
-  re-request scheduling is attached: the operator asks when they
-  want a report.
+  no report is generated here — the reply is `POST
+  /exports/camt060/fulfill` (LG-512), which renders the requested
+  window through `ExportCAMT052`. No automatic re-request
+  scheduling is attached: the operator asks when they want a
+  report.
+- **Fulfillment** (LG-512) — `POST /exports/camt060/fulfill`
+  answers a registered request with a camt.052 intraday report over
+  the requested window (unbounded when the request named no window:
+  the whole history the ledger holds; an open-ended window runs to
+  now). The response is the fulfillment record — MsgId, RequestID,
+  account, the report's SHA-256 digest, its length, and the
+  fulfillment time — not the report text, which the ledger never
+  stores. Re-fulfilling the same MsgId is idempotent (`duplicate:
+  true`, the stored digest, nothing regenerated — the journal has
+  moved since, so a fresh report would not be the report that was
+  answered with). One `camt060_request_fulfilled` audit event
+  carries the MsgId, RequestID, and digest; a MsgId never applied
+  is `404`. `GET /metrics` counts fulfills as
+  `ledger_camt060_fulfills_total`.
 - **Inbound error mapping** — a malformed request is `400`
   (including a lone `until` with no `since`, and a malformed
   IBAN); an IBAN no account registered is `404` (the export
@@ -9605,7 +9620,7 @@ curl -s 'localhost:8080/exports/camt060?account=alice&since=2026-10-22T09:00:00Z
 
 Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
 inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
-`ledger.GetCAMT060Request`.
+`ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
 
