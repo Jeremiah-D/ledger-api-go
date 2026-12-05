@@ -9566,10 +9566,24 @@ appears only when a window is given.
 Semantics:
 
 - **Request vs report** — camt.053/052/054 are the reports
-  themselves; camt.060 is the ask that brings one back. It is not
-  parsed or imported (no camt.060 import), and no automatic
+  themselves; camt.060 is the ask that brings one back. Inbound
+  (LG-510): a customer-sent camt.060 lands through `POST
+  /exports/camt060/apply` — parsed (`ledger.ParseCAMT060`),
+  resolved to the account by its IBAN, and registered under its
+  `GrpHdr` MsgId with a `camt060_request_received` audit event
+  carrying the MsgId and the window. Registering is not answering:
+  no report is generated here, and the reply still goes through
+  `ExportCAMT052/053/054`, triggered by the operator. No automatic
   re-request scheduling is attached: the operator asks when they
   want a report.
+- **Inbound error mapping** — a malformed request is `400`
+  (including a lone `until` with no `since`, and a malformed
+  IBAN); an IBAN no account registered is `404` (the export
+  side's `ErrUnknownCAMT060Account`); a MsgId reused for a
+  different request is `422`. Re-applying the same document is
+  idempotent under its MsgId (`duplicate: true`, no second audit
+  event). `GET /metrics` counts applies as
+  `ledger_camt060_applies_total`.
 - **Fail-closed identity** — the account is named by its registered
   IBAN, never by the internal account ID. An account the ledger has
   never seen (no journal entries, no IBAN registration) is a `404`;
@@ -9589,7 +9603,9 @@ curl -s 'localhost:8080/exports/camt060?account=alice&since=2026-10-22T09:00:00Z
 # 200 camt.060.001.03: <AcctRptgReq>/<RptgReq>/<Acct>/<Id><IBAN>DE89370400440532013000</IBAN>
 ```
 
-Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`.
+Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
+inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
+`ledger.GetCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
 

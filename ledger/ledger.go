@@ -919,6 +919,13 @@ type Ledger struct {
 	// the hash-chained camt026_unable_to_apply_exported audit
 	// events are the durable record.
 	camt026Exports map[string]camt026ExportRecord
+	// camt060Requests maps a camt.060 GrpHdr MsgId to its applied
+	// request record (see camt060_inbound.go, LG-510): the replay
+	// guard for inbound account reporting requests, so a re-sent
+	// request returns the stored record instead of registering
+	// twice. In-memory only, like camt026Reports: the hash-chained
+	// camt060_request_received audit events are the durable record.
+	camt060Requests map[string]CAMT060ApplyResult
 	// camt055Applied maps a camt.055 CxlId to the cancellation
 	// record its first application opened (see
 	// camt055_inbound.go, LG-419): the replay guard for customer
@@ -2448,6 +2455,9 @@ func New(opts ...Option) *Ledger {
 		// LG-461: the camt.026 export registry starts empty;
 		// records land as unable-to-apply reports export.
 		camt026Exports: make(map[string]camt026ExportRecord),
+		// LG-510: the camt.060 request registry starts empty;
+		// records land as account reporting requests apply.
+		camt060Requests: make(map[string]CAMT060ApplyResult),
 		// LG-419: the camt.055 CxlId registry starts empty; records
 		// land as customer cancellation requests apply.
 		camt055Applied: make(map[string]PayoutCancellation),

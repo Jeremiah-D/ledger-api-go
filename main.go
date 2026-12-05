@@ -6063,6 +6063,56 @@ func (s *server) handleCAMT060Export(w http.ResponseWriter, r *http.Request) {
 	w.Write(doc)
 }
 
+// handleCAMT060Apply implements POST /exports/camt060/apply (LG-510):
+// applies a customer-sent ISO 20022 camt.060.001.03 Account Reporting
+// Request to the account it names by IBAN (see
+// ledger.ApplyCAMT060Request): the customer asks the ledger to send a
+// report, and the ledger registers that ask — it does not answer it
+// here. No report is generated and no money moves; the reply still
+// goes through the existing ExportCAMT052/053/054, triggered by the
+// operator. The body is the raw camt.060 XML; re-applying a request is
+// idempotent under its GrpHdr MsgId. Error mapping: a malformed
+// request is a 400; an IBAN no account registered is a 404; a MsgId
+// reused for a different request is a 422. The operator identity comes
+// from the x-ledger-actor header, like the other operator actions.
+func (s *server) handleCAMT060Apply(w http.ResponseWriter, r *http.Request) {
+	s.metrics.CAMT060Applies.Add(1)
+	r.Body = http.MaxBytesReader(w, r.Body, s.MaxBodyBytes())
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reading request body: " + err.Error()})
+		return
+	}
+	req, err := ledger.ParseCAMT060(body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	actx, ok := s.actorCtx(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.ledgerFor(r).ApplyCAMT060Request(req, ledger.ActorFromContext(actx))
+	if err != nil {
+		switch {
+		case errors.Is(err, ledger.ErrUnknownCAMT060Account):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrCAMT060MsgIDConflict):
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		default:
+			log.Printf("ledger-api-go: POST /exports/camt060/apply: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "applying camt.060 request failed"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // handleSnapshotExport implements GET /exports/snapshot (LG-383): a
 // JSONL disaster-recovery snapshot export (see
 // ledger.ExportSnapshot, whose inverse is ledger.ImportSnapshot). The
@@ -16928,6 +16978,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/camt053", s.handleCAMT053Export)
 	mux.HandleFunc("GET /exports/camt054", s.handleCAMT054Export)
 	mux.HandleFunc("GET /exports/camt060", s.handleCAMT060Export)
+	mux.HandleFunc("POST /exports/camt060/apply", s.handleCAMT060Apply)
 	mux.HandleFunc("GET /exports/snapshot", s.handleSnapshotExport)
 	mux.HandleFunc("GET /exports/mt940", s.handleMT940Export)
 	mux.HandleFunc("GET /exports/mt950", s.handleMT950Export)
