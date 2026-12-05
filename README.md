@@ -5555,7 +5555,25 @@ off-journal but audited as `fx_forward_notional_amended` with
 `previous_notional_cents` / `notional_cents`; the `Ctx` variant
 attributes the operator, defaulting to `"system"`. Settlement
 converts the live notional at the locked rate, so the next sweep
-settles the new size. This is the payments-fintech leg
+settles the new size. The cap itself is revisable the same way:
+`AmendForwardNotionalCap` moves a booked contract's
+`NotionalCapCents` to a new bound — widening it so a bigger
+notional amendment fits, tightening it to a lower hard bound, or
+removing it with zero (0 = no cap) — without re-pricing: the
+locked rate, value date, counterparties, currency pair, notional,
+FX side, and booking provenance are untouched. A negative cap
+reports `ErrForwardNotionalCapAmendInvalid`; a positive cap below
+the live notional reports `ErrForwardCapExceeded` and leaves the
+live cap untouched (tightening to exactly the notional passes);
+unknown/settled/cancelled/lapsed ids report the same errors as
+the value-date revision, and amending to the current cap is a
+no-op. The revision is off-journal but audited as
+`fx_forward_notional_cap_amended` with `previous_cap_cents` /
+`notional_cap_cents`; the `Ctx` variant attributes the operator,
+defaulting to `\"system\"`. The notional revision and settlement
+both check against the live cap, so widening it immediately
+admits a bigger notional and the next sweep settles against the
+new bound. This is the payments-fintech leg
 of FX: corporate treasury desks lock a conversion rate for a
 known future payment and the ledger settles it at the agreed
 price when the value date arrives.
@@ -5564,6 +5582,7 @@ price when the value date arrives.
 l.SetForwardSettlementGracePeriod(48 * time.Hour) // widen the window during a settlement-system fault
 l.AmendForwardSettleAt("fwd-1", time.Now().Add(72*time.Hour)) // move the value date, keep the locked rate
 l.AmendForwardNotional("fwd-1", 20000) // resize the conversion, keep the locked rate and value date
+l.AmendForwardNotionalCap("fwd-1", 30000) // widen the cap, keep the locked rate and notional
 ```
 
 A booked or settled forward can be confirmed as a SWIFT FIN MT300

@@ -41,7 +41,8 @@ import (
 //     NotionalCapCents > 0 and the new value exceeds it, the
 //     amendment fails with ErrForwardCapExceeded and the live
 //     notional is untouched. The cap itself is never moved by this
-//     revision — it was fixed at booking.
+//     revision — it was fixed at booking; moving the cap is a
+//     separate revision, AmendForwardNotionalCap (LG-509).
 //   - Amending to the current notional is a no-op: the recorded
 //     contract is returned unchanged and no audit event fires.
 //     The no-op check runs before the validity gates, so the
