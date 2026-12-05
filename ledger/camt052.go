@@ -63,7 +63,7 @@ type CAMT052ReportOptions struct {
 // balances — the camt.052 balance taxonomy's intraday pair — plus the
 // interim booked (ITBD) and interim available (ITAV) snapshots a bank
 // stamps mid-window (LG-498 on the camt.053 import, LG-499 on the
-// camt.052 import too; the renderer still accepts OPBD/CLBD alone)
+// camt.052 import too; the renderer accepts all seven since LG-508)
 // and the forward (FWAV) and closing (CLAV) available balances a
 // bank stamps when it reports what the account may spend (LG-501 on
 // the camt.053 import, LG-502 on the camt.052 import too) and the
@@ -153,8 +153,12 @@ func camt052IndicatorOf(amountCents int64) string {
 // accountID), one Bal per balance in order, and one Ntry per
 // transaction in order.
 //
-// Every balance needs a type (OPBD/CLBD), a currency, and a date; the
-// amount is emitted absolute with the direction in CdtDbtInd.
+// Every balance needs a type (one of the seven: OPBD/CLBD/ITBD/ITAV/
+// FWAV/CLAV/PRCD), a currency, and a date; the amount is emitted
+// absolute with the direction in CdtDbtInd. The import side's
+// duplicate rule — OPBD/CLBD/PRCD/CLAV one per currency, ITBD/ITAV/
+// FWAV one per currency per instant — applies here too, so a document
+// this renders always re-parses through ParseCAMT052.
 // Transactions follow the camt.053 Ntry contract exactly (see
 // RenderCAMT053Statement): fail-loud on anything that would not
 // survive it.
@@ -173,8 +177,19 @@ func RenderCAMT052Report(accountID, rptID, msgID string, balances []CAMT052Balan
 		CreDtTm: time.Now().UTC().Format(time.RFC3339),
 		Acct:    camt053xAcct{ID: camt053xAcctID{Othr: camt053xOthr{ID: accountID}}},
 	}
+	// Balances (LG-508): same validation as the import side
+	// (ParseCAMT052) — seven types accepted, INFO/XPCD and any
+	// other unknown type rejected, duplicate rule per report —
+	// so a rendered document always re-parses. Amounts are emitted
+	// absolute with the sign in CdtDbtInd (see camt052IndicatorOf),
+	// the date as a full RFC 3339 instant, exactly like
+	// RenderCAMT053Statement.
+	seenBal := map[string]bool{}
 	for i, b := range balances {
-		if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD {
+		if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD &&
+			b.Type != CAMT052BalanceITBD && b.Type != CAMT052BalanceITAV &&
+			b.Type != CAMT052BalanceFWAV && b.Type != CAMT052BalanceCLAV &&
+			b.Type != CAMT052BalancePRCD {
 			return nil, fmt.Errorf("%w: balance %d: bad type %q", ErrInvalidCAMT052Report, i+1, b.Type)
 		}
 		currency, err := normalizeCurrency(b.Currency)
@@ -184,6 +199,15 @@ func RenderCAMT052Report(accountID, rptID, msgID string, balances []CAMT052Balan
 		if b.At.IsZero() {
 			return nil, fmt.Errorf("%w: balance %d: missing date", ErrInvalidCAMT052Report, i+1)
 		}
+		key := b.Type + "\x00" + currency
+		if b.Type == CAMT052BalanceITBD || b.Type == CAMT052BalanceITAV ||
+			b.Type == CAMT052BalanceFWAV {
+			key += "\x00" + b.At.Format(time.RFC3339Nano)
+		}
+		if seenBal[key] {
+			return nil, fmt.Errorf("%w: balance %d: duplicate %s for %s", ErrInvalidCAMT052Report, i+1, b.Type, currency)
+		}
+		seenBal[key] = true
 		amount := b.AmountCents
 		if amount < 0 {
 			amount = -amount

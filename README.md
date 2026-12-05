@@ -9198,6 +9198,12 @@ camt.053 同规则），外加每币种两条余额快照：`OPBD`（窗口开�
   而不是一整天的对账单。
 - 恒等式：`CLBD == OPBD + 窗口内分录净额`（每币种），测试钉死；
   自转账净零、负余额渲染为 `DBIT` + 绝对金额。
+- `RenderCAMT052Report` 直接渲染时接受全部七型余额（`OPBD`/
+  `CLBD`/`ITBD`/`ITAV`/`FWAV`/`CLAV`/`PRCD`，LG-508）：`INFO`/
+  `XPCD`/未知型拒绝，坏币种/缺日期拒绝；去重规则与导入一致
+  （`OPBD`/`CLBD`/`PRCD`/`CLAV` 每币种一个，`ITBD`/`ITAV`/`FWAV`
+  每币种每瞬时一个），故渲染出的文档总能经 `ParseCAMT052` 重解析。
+  `ExportCAMT052` 仍只附 `OPBD`/`CLBD` 对。
 - `account`/`rpt_id`/`since`/`until` 必填（RFC 3339），`currency`
   可选过滤单币种，`msg_id` 缺省回退 `rpt_id`；账户级外部映射
   （camt053 IBAN 映射）同样适用。未知账户导出合法空报告

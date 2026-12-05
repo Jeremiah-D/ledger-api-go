@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +184,123 @@ func TestCAMT052RenderValidation(t *testing.T) {
 	// A negative balance renders DBIT with the absolute amount.
 	if s := string(doc); !strings.Contains(s, "<CdtDbtInd>DBIT</CdtDbtInd>") || !strings.Contains(s, `<Amt Ccy="USD">5.00</Amt>`) {
 		t.Fatalf("negative balance not rendered as DBIT/absolute:\n%s", s)
+	}
+}
+
+// TestRenderCAMT052ReportSevenBalances (LG-508): all seven balance
+// types render, a negative ITAV renders absolute with DBIT, and the
+// document re-parses through ParseCAMT052 with the same balances.
+func TestRenderCAMT052ReportSevenBalances(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	bals := []CAMT052Balance{
+		{Type: CAMT052BalanceOPBD, Currency: "USD", AmountCents: 50000, At: at},
+		{Type: CAMT052BalanceCLBD, Currency: "USD", AmountCents: 57525, At: at},
+		{Type: CAMT052BalanceITBD, Currency: "USD", AmountCents: 51000, At: at},
+		{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: -50500, At: at},
+		{Type: CAMT052BalanceFWAV, Currency: "USD", AmountCents: 60000, At: at},
+		{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59000, At: at},
+		{Type: CAMT052BalancePRCD, Currency: "USD", AmountCents: 45000, At: at},
+	}
+	txns := []CAMT053Transaction{{Account: "acct-bal", Currency: "USD", StmtID: "R-BAL-7", Seq: 1, Direction: CAMT053DirectionIn, AmountCents: 50000, PostedAt: time.Now().UTC(), EndToEndID: "e2e-bal-7"}}
+	doc, err := RenderCAMT052Report("acct-bal", "R-BAL-7", "M-BAL-7", bals, txns)
+	if err != nil {
+		t.Fatalf("RenderCAMT052Report: %v", err)
+	}
+	for _, typ := range []string{"OPBD", "CLBD", "ITBD", "ITAV", "FWAV", "CLAV", "PRCD"} {
+		if !strings.Contains(string(doc), "<Cd>"+typ+"</Cd>") {
+			t.Errorf("rendered document missing Bal type %s:\n%s", typ, doc)
+		}
+	}
+	if !strings.Contains(string(doc), `<Amt Ccy="USD">505.00</Amt>`) ||
+		!strings.Contains(string(doc), "<CdtDbtInd>DBIT</CdtDbtInd>") {
+		t.Errorf("negative ITAV not rendered absolute with DBIT:\n%s", doc)
+	}
+	stmt, err := ParseCAMT052(doc)
+	if err != nil {
+		t.Fatalf("ParseCAMT052(rendered): %v", err)
+	}
+	want := []struct {
+		typ    string
+		amount int64
+	}{
+		{"OPBD", 50000}, {"CLBD", 57525}, {"ITBD", 51000}, {"ITAV", -50500},
+		{"FWAV", 60000}, {"CLAV", 59000}, {"PRCD", 45000},
+	}
+	if len(stmt.Balances) != len(want) {
+		t.Fatalf("got %d balances, want %d: %+v", len(stmt.Balances), len(want), stmt.Balances)
+	}
+	wantAt := at.Truncate(time.Second)
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != w.typ || b.Currency != "USD" || b.AmountCents != w.amount || !b.At.Equal(wantAt) {
+			t.Errorf("balances[%d] = %+v, want %s/USD/%d at %s", i, b, w.typ, w.amount, wantAt)
+		}
+	}
+	if len(stmt.Transactions) != 1 || stmt.Transactions[0].AmountCents != 50000 {
+		t.Errorf("transactions = %+v, want one 50000 entry", stmt.Transactions)
+	}
+}
+
+// TestRenderCAMT052ReportBalanceRejects (LG-508): INFO, XPCD, and
+// any other unknown balance type are rejected, as are a bad currency
+// and a missing Bal date — the renderer is fail-loud, so a rendered
+// document always re-parses.
+func TestRenderCAMT052ReportBalanceRejects(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	cases := []struct {
+		name string
+		bal  CAMT052Balance
+	}{
+		{"INFO type", CAMT052Balance{Type: "INFO", Currency: "USD", AmountCents: 1, At: at}},
+		{"XPCD type", CAMT052Balance{Type: "XPCD", Currency: "USD", AmountCents: 1, At: at}},
+		{"unknown type", CAMT052Balance{Type: "FOO", Currency: "USD", AmountCents: 1, At: at}},
+		{"bad currency", CAMT052Balance{Type: "OPBD", Currency: "US", AmountCents: 1, At: at}},
+		{"missing date", CAMT052Balance{Type: "OPBD", Currency: "USD", AmountCents: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RenderCAMT052Report("acct-bal", "R-BAL-R", "M-BAL-R", []CAMT052Balance{tc.bal}, nil); !errors.Is(err, ErrInvalidCAMT052Report) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT052Report", err)
+			}
+		})
+	}
+}
+
+// TestRenderCAMT052ReportDuplicateBalanceRejects (LG-508): the
+// import side's duplicate rule holds on render too — OPBD/CLBD/PRCD/
+// CLAV one per currency, ITBD/ITAV/FWAV one per currency per instant
+// — while the same interim type at two instants renders fine.
+func TestRenderCAMT052ReportDuplicateBalanceRejects(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	reject := []struct {
+		name string
+		bals []CAMT052Balance
+	}{
+		{"duplicate CLAV", []CAMT052Balance{
+			{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59000, At: at},
+			{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59100, At: at},
+		}},
+		{"duplicate ITAV same instant", []CAMT052Balance{
+			{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50500, At: at},
+			{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50600, At: at},
+		}},
+	}
+	for _, tc := range reject {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RenderCAMT052Report("acct-bal", "R-BAL-D", "M-BAL-D", tc.bals, nil); !errors.Is(err, ErrInvalidCAMT052Report) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT052Report", err)
+			}
+		})
+	}
+	// Same interim type at two instants is legal and renders both.
+	doc, err := RenderCAMT052Report("acct-bal", "R-BAL-D", "M-BAL-D", []CAMT052Balance{
+		{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50500, At: at},
+		{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50600, At: at.Add(time.Hour)},
+	}, nil)
+	if err != nil {
+		t.Fatalf("two-instant ITAV: %v", err)
+	}
+	if strings.Count(string(doc), "<Cd>ITAV</Cd>") != 2 {
+		t.Errorf("want 2 ITAV blocks, doc:\n%s", doc)
 	}
 }
