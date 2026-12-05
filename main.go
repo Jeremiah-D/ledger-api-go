@@ -6178,6 +6178,38 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// handleListCAMT060Requests implements GET /exports/camt060/requests
+// (LG-513): lists every registered customer camt.060 Account
+// Reporting Request (see ledger.ListCAMT060Requests) — the
+// operator's queue view over the registry POST
+// /exports/camt060/apply fills and POST /exports/camt060/fulfill
+// answers, in ReceivedAt ascending order. The shape follows GET
+// /compliance/sar: a {"requests": [...]} envelope, an empty array
+// (never null) when nothing is registered. A fulfilled entry carries
+// its fulfillment credential — fulfilled_at, the report's SHA-256
+// digest, and its length; an unfulfilled one leaves the digest and
+// length absent and fulfilled_at at the zero time (omitempty does
+// not drop a zero time.Time — the from_date/to_date shape on a
+// windowless request). The
+// report text itself is never exposed: the record stores the digest
+// only. The route is a sub-resource because GET /exports/camt060 is
+// already the outbound camt.060 export (LG-400) — the same path
+// cannot serve both. Read-only: no version bump, no journal rows,
+// no audit event, no body to read (a GET list handler takes no
+// MaxBytesReader, the handleCAMT060Export/handleListSARs
+// convention; the pin stays 81).
+func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	requests := s.ledgerFor(r).ListCAMT060Requests()
+	if requests == nil {
+		requests = []ledger.CAMT060ApplyResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": requests})
+}
+
 // handleSnapshotExport implements GET /exports/snapshot (LG-383): a
 // JSONL disaster-recovery snapshot export (see
 // ledger.ExportSnapshot, whose inverse is ledger.ImportSnapshot). The
@@ -17109,6 +17141,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/camt060", s.handleCAMT060Export)
 	mux.HandleFunc("POST /exports/camt060/apply", s.handleCAMT060Apply)
 	mux.HandleFunc("POST /exports/camt060/fulfill", s.handleCAMT060Fulfill)
+	mux.HandleFunc("GET /exports/camt060/requests", s.handleListCAMT060Requests)
 	mux.HandleFunc("GET /exports/snapshot", s.handleSnapshotExport)
 	mux.HandleFunc("GET /exports/mt940", s.handleMT940Export)
 	mux.HandleFunc("GET /exports/mt950", s.handleMT950Export)

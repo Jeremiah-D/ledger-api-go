@@ -9591,6 +9591,23 @@ Semantics:
   carries the MsgId, RequestID, and digest; a MsgId never applied
   is `404`. `GET /metrics` counts fulfills as
   `ledger_camt060_fulfills_total`.
+- **Queue view** (LG-513) — `GET /exports/camt060/requests`
+  lists every registered request in receipt order (oldest first),
+  so the operator can see what is still waiting and what is
+  already answered: a fulfilled entry carries its fulfillment
+  credential — `fulfilled_at`, the report's SHA-256 digest, and
+  its length — an unfulfilled one leaves the digest and length
+  absent and `fulfilled_at` at the zero time
+  (`0001-01-01T00:00:00Z`; `omitempty` does not drop a zero
+  `time.Time`, the same shape as `from_date`/`to_date` on a
+  windowless request). The response
+  is a `{"requests": [...]}` envelope (an empty array, never null,
+  when nothing is registered), following `GET /compliance/sar`.
+  The report text itself is never exposed — the record stores the
+  digest only. The list lives under `/requests` because `GET
+  /exports/camt060` is already the outbound camt.060 export
+  (LG-400); the same path cannot serve both. No pagination (the
+  registry is in-memory and small); read-only, no audit event.
 - **Inbound error mapping** — a malformed request is `400`
   (including a lone `until` with no `since`, and a malformed
   IBAN); an IBAN no account registered is `404` (the export
@@ -9620,7 +9637,8 @@ curl -s 'localhost:8080/exports/camt060?account=alice&since=2026-10-22T09:00:00Z
 
 Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
 inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
-`ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request`.
+`ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request` /
+`ledger.ListCAMT060Requests`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
 

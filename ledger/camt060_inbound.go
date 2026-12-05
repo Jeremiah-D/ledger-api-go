@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -378,6 +379,35 @@ func (l *Ledger) GetCAMT060Request(msgID string) (CAMT060ApplyResult, bool) {
 		return CAMT060ApplyResult{}, false
 	}
 	return rec, true
+}
+
+// ListCAMT060Requests returns every registered camt.060 request
+// (LG-513): the operator's queue view over the registry
+// ApplyCAMT060Request fills and FulfillCAMT060Request answers —
+// the single-MsgId GetCAMT060Request cannot show what is still
+// waiting. Entries are value copies, in ReceivedAt ascending order
+// (the MsgId breaks a tie, so the order is deterministic even when
+// two requests land in the same instant). A fulfilled entry carries
+// its fulfillment credential — FulfilledAt, the report's SHA-256
+// digest, and its length — an unfulfilled one leaves them empty;
+// the record stores the digest only, never the report text, so the
+// list exposes no report content. The list is a read-only view:
+// no pagination (the registry is in-memory and small; a large
+// backlog is a separate item) and no new write entry point.
+func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]CAMT060ApplyResult, 0, len(l.camt060Requests))
+	for _, rec := range l.camt060Requests {
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ReceivedAt.Equal(out[j].ReceivedAt) {
+			return out[i].MsgID < out[j].MsgID
+		}
+		return out[i].ReceivedAt.Before(out[j].ReceivedAt)
+	})
+	return out
 }
 
 // CAMT060FulfillResult is the recorded outcome of answering one
