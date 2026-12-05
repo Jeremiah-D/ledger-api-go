@@ -22,7 +22,10 @@ import (
 // BookgDt/DtTm (UTC, full RFC 3339 so the instant survives),
 // Refs/EndToEndId, and the remittance text — so
 // ParseCAMT053(ExportCAMT053(...)).Transactions returns the same
-// transactions. The
+// transactions. A statement's Balances, when present, render as Bal
+// blocks (LG-507, the export side of the LG-505 seven-type taxonomy:
+// OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD accepted, INFO/XPCD and any
+// other unknown type rejected) and re-parse to the same balances. The
 // export is read-only like GenerateStatement: no journal rows, no hash
 // chain, no version bump.
 //
@@ -104,6 +107,7 @@ type camt053xGrpHdr struct {
 type camt053xStmt struct {
 	ID      string         `xml:"Id"`
 	Acct    camt053xAcct   `xml:"Acct"`
+	Bals    []camt052xBal  `xml:"Bal"`
 	Entries []camt053xNtry `xml:"Ntry"`
 }
 
@@ -163,17 +167,25 @@ type camt053xRmtInf struct {
 	Ustrd []string `xml:"Ustrd"`
 }
 
-// RenderCAMT053Statement renders txns as a camt.053.001.02
-// BankToCustomerStatement document: GrpHdr (MsgId = msgID, CreDtTm =
-// now), one Stmt (Id = stmtID, Acct/Id/Othr/Id = accountID), and one
-// Ntry per transaction in order (Seq is implied by position, 1-based).
+// RenderCAMT053Statement renders balances and txns as a
+// camt.053.001.02 BankToCustomerStatement document: GrpHdr (MsgId =
+// msgID, CreDtTm = now), one Stmt (Id = stmtID, Acct/Id/Othr/Id =
+// accountID), one Bal per balance in order, and one Ntry per
+// transaction in order (Seq is implied by position, 1-based).
 //
 // Every transaction needs a currency, a direction, and a booking date;
-// the amount is emitted absolute with the direction in CdtDbtInd. The
-// document round-trips through ParseCAMT053: parsing the output
-// returns a statement whose Transactions equal the input (PostedAt normalized to
-// UTC). Fail-loud on anything that would not survive the round trip.
-func RenderCAMT053Statement(accountID, stmtID, msgID string, txns []CAMT053Transaction) ([]byte, error) {
+// the amount is emitted absolute with the direction in CdtDbtInd.
+// Every balance needs one of the seven LG-505 types (OPBD/CLBD/ITBD/
+// ITAV/FWAV/CLAV/PRCD), a currency, and a date; the amount is emitted
+// absolute with the sign in CdtDbtInd (see camt052IndicatorOf), the
+// date as a full RFC 3339 instant, and the import side's duplicate
+// rule — OPBD/CLBD/PRCD/CLAV one per currency, ITBD/ITAV/FWAV one per
+// currency per instant — applied here too, so a document this renders
+// always re-parses. The document round-trips through ParseCAMT053:
+// parsing the output returns a statement whose Transactions equal the
+// input (PostedAt normalized to UTC) and the same balances.
+// Fail-loud on anything that would not survive the round trip.
+func RenderCAMT053Statement(accountID, stmtID, msgID string, balances []CAMT052Balance, txns []CAMT053Transaction) ([]byte, error) {
 	if strings.TrimSpace(stmtID) == "" {
 		return nil, fmt.Errorf("%w: statement ID required", ErrInvalidCAMT053Export)
 	}
@@ -186,6 +198,48 @@ func RenderCAMT053Statement(accountID, stmtID, msgID string, txns []CAMT053Trans
 	stmt := camt053xStmt{
 		ID:   stmtID,
 		Acct: camt053xAcct{ID: camt053xAcctID{Othr: camt053xOthr{ID: accountID}}},
+	}
+	// Balances (LG-507): same validation as the import side
+	// (ParseCAMT053) — seven types accepted, INFO/XPCD and any
+	// other unknown type rejected, duplicate rule per statement —
+	// so a rendered document always re-parses. Amounts are emitted
+	// absolute with the sign in CdtDbtInd (see camt052IndicatorOf),
+	// the date as a full RFC 3339 instant, exactly like
+	// RenderCAMT054Notification.
+	seenBal := map[string]bool{}
+	for i, b := range balances {
+		if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD &&
+			b.Type != CAMT052BalanceITBD && b.Type != CAMT052BalanceITAV &&
+			b.Type != CAMT052BalanceFWAV && b.Type != CAMT052BalanceCLAV &&
+			b.Type != CAMT052BalancePRCD {
+			return nil, fmt.Errorf("%w: Bal %d: bad type %q", ErrInvalidCAMT053Export, i+1, b.Type)
+		}
+		bcurrency, err := normalizeCurrency(b.Currency)
+		if err != nil {
+			return nil, fmt.Errorf("%w: Bal %d: bad currency %q", ErrInvalidCAMT053Export, i+1, b.Currency)
+		}
+		if b.At.IsZero() {
+			return nil, fmt.Errorf("%w: Bal %d: missing date", ErrInvalidCAMT053Export, i+1)
+		}
+		key := b.Type + "\x00" + bcurrency
+		if b.Type == CAMT052BalanceITBD || b.Type == CAMT052BalanceITAV ||
+			b.Type == CAMT052BalanceFWAV {
+			key += "\x00" + b.At.Format(time.RFC3339Nano)
+		}
+		if seenBal[key] {
+			return nil, fmt.Errorf("%w: Bal %d: duplicate %s for %s", ErrInvalidCAMT053Export, i+1, b.Type, bcurrency)
+		}
+		seenBal[key] = true
+		bamount := b.AmountCents
+		if bamount < 0 {
+			bamount = -bamount
+		}
+		stmt.Bals = append(stmt.Bals, camt052xBal{
+			Tp:        camt052xBalTp{CdOrPrtry: camt052xCdOrPrtry{Cd: b.Type}},
+			Amt:       camt053xAmt{Ccy: bcurrency, Value: camt053FormatAmount(bamount)},
+			CdtDbtInd: camt052IndicatorOf(b.AmountCents),
+			Dt:        camt053xDt{DtTm: b.At.UTC().Format(time.RFC3339)},
+		})
 	}
 	for i, t := range txns {
 		currency, err := normalizeCurrency(t.Currency)
@@ -234,6 +288,12 @@ func RenderCAMT053Statement(accountID, stmtID, msgID string, txns []CAMT053Trans
 // ExternalSystemCAMT053 — usually the IBAN the bank expects), else the
 // internal account ID.
 //
+// Each Stmt also carries one OPBD/CLBD balance pair per currency the
+// account touched (LG-507): OPBD is the booked balance just before
+// the window opens, CLBD just before it closes, folded from the
+// effective journal rows under the same half-open rule ImportCAMT053
+// compares against — an export re-imported reports no balance gap.
+//
 // Read-only: the scan holds the read lock from start to finish, so the
 // statement describes one consistent point in time. It bumps no
 // version, books nothing, and appends no audit-chain link — the same
@@ -267,6 +327,15 @@ func (l *Ledger) ExportCAMT053(opts CAMT053ExportOptions) ([]byte, error) {
 	defer l.mu.RUnlock()
 
 	var rows []JournalEntry
+	// Per-currency window anchors for the OPBD/CLBD pairs (LG-507):
+	// the earliest and latest effective row per currency, tracked
+	// over every effective row regardless of the window — the
+	// balance fold itself reads the whole journal, so the anchors
+	// must too (the ExportCAMT052 rule). byAccount order is not
+	// time order, so both ends are min/max comparisons.
+	seenCcy := map[string]bool{}
+	firstAt := map[string]time.Time{}
+	lastAt := map[string]time.Time{}
 	for _, id := range l.byAccount[opts.Account] {
 		e := l.entries[id]
 		if e.PendingReview {
@@ -277,6 +346,13 @@ func (l *Ledger) ExportCAMT053(opts CAMT053ExportOptions) ([]byte, error) {
 		}
 		if currency != "" && e.Currency != currency {
 			continue
+		}
+		seenCcy[e.Currency] = true
+		if _, ok := firstAt[e.Currency]; !ok || e.CreatedAt.Before(firstAt[e.Currency]) {
+			firstAt[e.Currency] = e.CreatedAt
+		}
+		if _, ok := lastAt[e.Currency]; !ok || e.CreatedAt.After(lastAt[e.Currency]) {
+			lastAt[e.Currency] = e.CreatedAt
 		}
 		if !opts.Since.IsZero() && e.CreatedAt.Before(opts.Since) {
 			continue
@@ -328,9 +404,43 @@ func (l *Ledger) ExportCAMT053(opts CAMT053ExportOptions) ([]byte, error) {
 		})
 	}
 
+	// Balances (LG-507): one OPBD/CLBD pair per currency the account
+	// touched, folded from the effective journal rows under the
+	// ledger's own half-open rule — the same fold ImportCAMT053
+	// compares against, so an export re-imported reports no gap.
+	// OPBD is the balance just before the window opens (Since, or
+	// the currency's first entry when no Since is given); CLBD the
+	// balance just before the window closes (Until, or one second
+	// past the currency's last entry when no Until is given — the
+	// fold is strictly-before and Bal instants serialize at second
+	// resolution, so the closing instant must sit a whole second
+	// past the last row for that entry to count on re-import). A
+	// currency with no effective rows carries no pair; an account
+	// with no rows at all exports no Bal blocks, like before.
+	currencies := make([]string, 0, len(seenCcy))
+	for c := range seenCcy {
+		currencies = append(currencies, c)
+	}
+	sort.Strings(currencies)
+	var balances []CAMT052Balance
+	for _, c := range currencies {
+		opbdAt := opts.Since
+		if opbdAt.IsZero() {
+			opbdAt = firstAt[c]
+		}
+		clbdAt := opts.Until
+		if clbdAt.IsZero() {
+			clbdAt = lastAt[c].Add(time.Second)
+		}
+		balances = append(balances,
+			CAMT052Balance{Type: CAMT052BalanceOPBD, Currency: c, AmountCents: l.balanceAtTimeLocked(opts.Account, c, opbdAt), At: opbdAt.UTC()},
+			CAMT052Balance{Type: CAMT052BalanceCLBD, Currency: c, AmountCents: l.balanceAtTimeLocked(opts.Account, c, clbdAt), At: clbdAt.UTC()},
+		)
+	}
+
 	msgID := opts.MsgID
 	if strings.TrimSpace(msgID) == "" {
 		msgID = opts.StmtID
 	}
-	return RenderCAMT053Statement(acctID, opts.StmtID, msgID, txns)
+	return RenderCAMT053Statement(acctID, opts.StmtID, msgID, balances, txns)
 }
