@@ -42,8 +42,10 @@ import (
 // (OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD, the camt.052/053 seven-type
 // taxonomy); ImportCAMT054 compares each with the ledger balance
 // folded at the same instant and reports gaps in the import report —
-// evidence only, never a failure. The export side renders no Bal
-// blocks: this item is import-side only.
+// evidence only, never a failure. Since LG-506 the export side
+// renders Bal blocks too: one OPBD snapshot per Ntfctn (see
+// ExportCAMT054), so an exported notification re-imports with its
+// balance anchor intact.
 //
 // Like the camt.053 import, importing the same document twice is
 // idempotent via the document's SHA-256 (see camt054Imports).
@@ -78,7 +80,13 @@ const (
 // AmountCents is the absolute value in cents — the sign lives in
 // Direction, mirroring the camt.053 import. Seq is the 1-based entry
 // sequence within its notification; NtfctnID/Seq is the stable
-// notification identity.
+// notification identity. Balances (LG-506) is the render-side
+// carrier: the balance snapshots this notification renders as Bal
+// blocks, on the same seven-type taxonomy the import side parses
+// (see CAMT052Balance); empty when the notification carries no Bal
+// blocks. The import side reports parsed balances flat on
+// CAMT054Statement.Balances (LG-505) and leaves this empty —
+// ParseCAMT054 does not populate per-notification balances.
 type CAMT054Notification struct {
 	NtfctnID    string           `json:"ntfctn_id"`
 	Account     AccountID        `json:"account"`
@@ -89,6 +97,7 @@ type CAMT054Notification struct {
 	PostedAt    time.Time        `json:"posted_at"`
 	Memo        string           `json:"memo,omitempty"`
 	EndToEndID  string           `json:"end_to_end_id,omitempty"`
+	Balances    []CAMT052Balance `json:"balances,omitempty"`
 }
 
 // CAMT054MatchStatus is the triple-match outcome of one notification

@@ -529,3 +529,353 @@ func TestImportCAMT054EmptyAccount(t *testing.T) {
 		t.Errorf("expected empty-account error, got nil")
 	}
 }
+
+// TestRenderCAMT054NotificationBalancesSevenTypes (LG-506): a
+// notification carrying one snapshot of each of the seven types
+// renders all seven Bal blocks and re-parses to the same balances,
+// in order — including a negative interim balance, whose sign rides
+// in CdtDbtInd (DBIT) and comes back signed.
+func TestRenderCAMT054NotificationBalancesSevenTypes(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	posted := time.Now().UTC()
+	n := CAMT054Notification{
+		NtfctnID:    "NTF-BAL-7",
+		Account:     "acct-bal",
+		Currency:    "USD",
+		Seq:         1,
+		Direction:   CAMT054DirectionIn,
+		AmountCents: 50000,
+		PostedAt:    posted,
+		EndToEndID:  "e2e-bal-7",
+		Balances: []CAMT052Balance{
+			{Type: CAMT052BalanceOPBD, Currency: "USD", AmountCents: 50000, At: at},
+			{Type: CAMT052BalanceCLBD, Currency: "USD", AmountCents: 57525, At: at},
+			{Type: CAMT052BalanceITBD, Currency: "USD", AmountCents: 51000, At: at},
+			{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: -50500, At: at},
+			{Type: CAMT052BalanceFWAV, Currency: "USD", AmountCents: 60000, At: at},
+			{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59000, At: at},
+			{Type: CAMT052BalancePRCD, Currency: "USD", AmountCents: 45000, At: at},
+		},
+	}
+	doc, err := RenderCAMT054Notification("acct-bal", "MSG-BAL-7", []CAMT054Notification{n})
+	if err != nil {
+		t.Fatalf("RenderCAMT054Notification: %v", err)
+	}
+	for _, typ := range []string{"OPBD", "CLBD", "ITBD", "ITAV", "FWAV", "CLAV", "PRCD"} {
+		if !strings.Contains(string(doc), "<Cd>"+typ+"</Cd>") {
+			t.Errorf("rendered document missing Bal type %s:\n%s", typ, doc)
+		}
+	}
+	if !strings.Contains(string(doc), "<Amt Ccy=\"USD\">505.00</Amt>") ||
+		!strings.Contains(string(doc), "<CdtDbtInd>DBIT</CdtDbtInd>") {
+		t.Errorf("negative ITAV not rendered absolute with DBIT:\n%s", doc)
+	}
+	stmt, err := ParseCAMT054(doc)
+	if err != nil {
+		t.Fatalf("ParseCAMT054(rendered): %v", err)
+	}
+	want := []struct {
+		typ    string
+		amount int64
+	}{
+		{"OPBD", 50000}, {"CLBD", 57525}, {"ITBD", 51000}, {"ITAV", -50500},
+		{"FWAV", 60000}, {"CLAV", 59000}, {"PRCD", 45000},
+	}
+	if len(stmt.Balances) != len(want) {
+		t.Fatalf("got %d balances, want %d: %+v", len(stmt.Balances), len(want), stmt.Balances)
+	}
+	wantAt := at.Truncate(time.Second)
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != w.typ || b.Currency != "USD" || b.AmountCents != w.amount || !b.At.Equal(wantAt) {
+			t.Errorf("balances[%d] = %+v, want %s/USD/%d at %s", i, b, w.typ, w.amount, wantAt)
+		}
+	}
+	if len(stmt.Notifications) != 1 || stmt.Notifications[0].AmountCents != 50000 {
+		t.Errorf("notifications = %+v, want one 50000 entry", stmt.Notifications)
+	}
+}
+
+// TestRenderCAMT054NotificationBalanceRejects (LG-506): INFO, XPCD,
+// and any other unknown balance type are rejected, as are a bad
+// currency and a missing Bal date — the renderer is fail-loud, so a
+// rendered document always re-parses.
+func TestRenderCAMT054NotificationBalanceRejects(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	base := CAMT054Notification{
+		NtfctnID:    "NTF-BAL-R",
+		Account:     "acct-bal",
+		Currency:    "USD",
+		Seq:         1,
+		Direction:   CAMT054DirectionIn,
+		AmountCents: 10000,
+		PostedAt:    time.Now().UTC(),
+		EndToEndID:  "e2e-bal-r",
+	}
+	cases := []struct {
+		name string
+		bal  CAMT052Balance
+	}{
+		{"INFO type", CAMT052Balance{Type: "INFO", Currency: "USD", AmountCents: 1, At: at}},
+		{"XPCD type", CAMT052Balance{Type: "XPCD", Currency: "USD", AmountCents: 1, At: at}},
+		{"unknown type", CAMT052Balance{Type: "FOO", Currency: "USD", AmountCents: 1, At: at}},
+		{"bad currency", CAMT052Balance{Type: "OPBD", Currency: "US", AmountCents: 1, At: at}},
+		{"missing date", CAMT052Balance{Type: "OPBD", Currency: "USD", AmountCents: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := base
+			n.Balances = []CAMT052Balance{tc.bal}
+			if _, err := RenderCAMT054Notification("acct-bal", "MSG-BAL-R", []CAMT054Notification{n}); !errors.Is(err, ErrInvalidCAMT054Export) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT054Export", err)
+			}
+		})
+	}
+}
+
+// TestRenderCAMT054NotificationDuplicateBalanceRejects (LG-506): the
+// import side's duplicate rule holds on render too — OPBD/CLBD/PRCD/
+// CLAV one per currency, ITBD/ITAV/FWAV one per currency per instant
+// — while the same interim type at two instants renders fine.
+func TestRenderCAMT054NotificationDuplicateBalanceRejects(t *testing.T) {
+	at := time.Now().UTC().Add(time.Minute)
+	base := CAMT054Notification{
+		NtfctnID:    "NTF-BAL-D",
+		Account:     "acct-bal",
+		Currency:    "USD",
+		Seq:         1,
+		Direction:   CAMT054DirectionIn,
+		AmountCents: 10000,
+		PostedAt:    time.Now().UTC(),
+		EndToEndID:  "e2e-bal-d",
+	}
+	dup := func(bals ...CAMT052Balance) CAMT054Notification {
+		n := base
+		n.Balances = bals
+		return n
+	}
+	reject := []struct {
+		name string
+		n    CAMT054Notification
+	}{
+		{"duplicate CLAV", dup(
+			CAMT052Balance{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59000, At: at},
+			CAMT052Balance{Type: CAMT052BalanceCLAV, Currency: "USD", AmountCents: 59100, At: at},
+		)},
+		{"duplicate ITAV same instant", dup(
+			CAMT052Balance{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50500, At: at},
+			CAMT052Balance{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50600, At: at},
+		)},
+	}
+	for _, tc := range reject {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RenderCAMT054Notification("acct-bal", "MSG-BAL-D", []CAMT054Notification{tc.n}); !errors.Is(err, ErrInvalidCAMT054Export) {
+				t.Fatalf("err = %v, want ErrInvalidCAMT054Export", err)
+			}
+		})
+	}
+	// Same interim type at two instants is legal and renders both.
+	n := dup(
+		CAMT052Balance{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50500, At: at},
+		CAMT052Balance{Type: CAMT052BalanceITAV, Currency: "USD", AmountCents: 50600, At: at.Add(time.Hour)},
+	)
+	doc, err := RenderCAMT054Notification("acct-bal", "MSG-BAL-D", []CAMT054Notification{n})
+	if err != nil {
+		t.Fatalf("two-instant ITAV: %v", err)
+	}
+	if strings.Count(string(doc), "<Cd>ITAV</Cd>") != 2 {
+		t.Errorf("want 2 ITAV blocks, doc:\n%s", doc)
+	}
+}
+
+// TestRenderCAMT054NotificationNoBalancesBehavesAsBefore (LG-506):
+// a notification without Balances renders no Bal block and
+// re-parses with Balances empty — the pre-LG-506 behaviour is
+// unchanged.
+func TestRenderCAMT054NotificationNoBalancesBehavesAsBefore(t *testing.T) {
+	n := CAMT054Notification{
+		NtfctnID:    "NTF-BAL-0",
+		Account:     "acct-bal",
+		Currency:    "USD",
+		Seq:         1,
+		Direction:   CAMT054DirectionIn,
+		AmountCents: 10000,
+		PostedAt:    time.Now().UTC(),
+		EndToEndID:  "e2e-bal-0",
+	}
+	doc, err := RenderCAMT054Notification("acct-bal", "MSG-BAL-0", []CAMT054Notification{n})
+	if err != nil {
+		t.Fatalf("RenderCAMT054Notification: %v", err)
+	}
+	if strings.Contains(string(doc), "<Bal>") {
+		t.Errorf("no-balance render carries a Bal block:\n%s", doc)
+	}
+	stmt, err := ParseCAMT054(doc)
+	if err != nil {
+		t.Fatalf("ParseCAMT054(rendered): %v", err)
+	}
+	if len(stmt.Balances) != 0 {
+		t.Errorf("got %d balances, want 0", len(stmt.Balances))
+	}
+}
+
+// TestExportCAMT054BalancesRoundTrip (LG-506): the journal export
+// attaches one OPBD snapshot per notification — the booked balance
+// just before that entry posts — and the export re-parses to the
+// same balances, with the import reporting no gap.
+func TestExportCAMT054BalancesRoundTrip(t *testing.T) {
+	l := New()
+	acct := AccountID("acct-506")
+	t1 := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	seed := []JournalEntry{
+		{ID: "lg506-a", DebitAccount: acct, CreditAccount: "equity", AmountCents: 10000, Currency: "USD", CreatedAt: t1},
+		{ID: "lg506-b", DebitAccount: "rent", CreditAccount: acct, AmountCents: 3000, Currency: "USD", CreatedAt: t2},
+	}
+	for _, e := range seed {
+		if _, dup, err := l.Post(e); err != nil || dup {
+			t.Fatalf("seed Post(%s) = dup=%v err=%v", e.ID, dup, err)
+		}
+	}
+	doc, err := l.ExportCAMT054(CAMT054ExportOptions{
+		Account: acct,
+		Since:   t1.Add(-time.Hour),
+		Until:   t2.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("ExportCAMT054: %v", err)
+	}
+	stmt, err := ParseCAMT054(doc)
+	if err != nil {
+		t.Fatalf("ParseCAMT054(exported): %v", err)
+	}
+	if len(stmt.Balances) != 2 {
+		t.Fatalf("got %d balances, want 2: %+v", len(stmt.Balances), stmt.Balances)
+	}
+	// OPBD at t1 is 0 (nothing posted before the first entry);
+	// OPBD at t2 is 10000 (the first entry, the second not yet).
+	want := []struct {
+		amount int64
+		at     time.Time
+	}{{0, t1}, {10000, t2}}
+	for i, w := range want {
+		b := stmt.Balances[i]
+		if b.Type != CAMT052BalanceOPBD || b.Currency != "USD" || b.AmountCents != w.amount || !b.At.Equal(w.at) {
+			t.Errorf("balances[%d] = %+v, want OPBD/USD/%d at %s", i, b, w.amount, w.at)
+		}
+	}
+	report, err := l.ImportCAMT054(acct, doc, CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054(exported): %v", err)
+	}
+	if len(report.BalanceMismatches) != 0 {
+		t.Errorf("got %d mismatches, want 0: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+	if len(report.Balances) != 2 {
+		t.Errorf("report balances = %d, want 2", len(report.Balances))
+	}
+}
+
+// TestExportCAMT054NegativeOPBDRoundTrip (LG-506): an account whose
+// booked balance is negative before an entry exports that OPBD as
+// an absolute amount with DBIT, re-parses to the signed value, and
+// re-imports with no gap.
+func TestExportCAMT054NegativeOPBDRoundTrip(t *testing.T) {
+	l := New()
+	acct := AccountID("acct-506-neg")
+	t1 := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	seed := []JournalEntry{
+		{ID: "lg506-n1", DebitAccount: "supplier", CreditAccount: acct, AmountCents: 7000, Currency: "USD", CreatedAt: t1},
+		{ID: "lg506-n2", DebitAccount: acct, CreditAccount: "equity", AmountCents: 1000, Currency: "USD", CreatedAt: t2},
+	}
+	for _, e := range seed {
+		if _, dup, err := l.Post(e); err != nil || dup {
+			t.Fatalf("seed Post(%s) = dup=%v err=%v", e.ID, dup, err)
+		}
+	}
+	doc, err := l.ExportCAMT054(CAMT054ExportOptions{
+		Account: acct,
+		Since:   t1.Add(-time.Hour),
+		Until:   t2.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("ExportCAMT054: %v", err)
+	}
+	if !strings.Contains(string(doc), "<Amt Ccy=\"USD\">70.00</Amt>") {
+		t.Errorf("negative OPBD not rendered absolute 70.00:\n%s", doc)
+	}
+	stmt, err := ParseCAMT054(doc)
+	if err != nil {
+		t.Fatalf("ParseCAMT054(exported): %v", err)
+	}
+	if len(stmt.Balances) != 2 {
+		t.Fatalf("got %d balances, want 2: %+v", len(stmt.Balances), stmt.Balances)
+	}
+	// OPBD at t2 is -7000: the 7000 outflow posted at t1, the 1000
+	// inflow at t2 not yet.
+	b := stmt.Balances[1]
+	if b.Type != CAMT052BalanceOPBD || b.AmountCents != -7000 || !b.At.Equal(t2) {
+		t.Errorf("balances[1] = %+v, want OPBD/-7000 at %s", b, t2)
+	}
+	report, err := l.ImportCAMT054(acct, doc, CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054(exported): %v", err)
+	}
+	if len(report.BalanceMismatches) != 0 {
+		t.Errorf("got %d mismatches, want 0: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+}
+
+// TestImportCAMT054ExportedOPBDGapReport (LG-506): a rendered
+// notification whose OPBD disagrees with the ledger fold round-trips
+// through ImportCAMT054 as a reported gap — the import still
+// succeeds and the notification still triple-matches its transfer.
+func TestImportCAMT054ExportedOPBDGapReport(t *testing.T) {
+	l := New()
+	if _, err := l.PostTransfer(Transfer{
+		ID:             "xfer-camt054-lg506",
+		From:           "acct-payer",
+		To:             "acct-notify",
+		AmountCents:    50000,
+		Currency:       "USD",
+		IdempotencyKey: "key-camt054-lg506",
+	}); err != nil {
+		t.Fatalf("PostTransfer: %v", err)
+	}
+	at, err := time.Parse(time.RFC3339, camt054BalAt())
+	if err != nil {
+		t.Fatalf("parse Bal instant: %v", err)
+	}
+	n := CAMT054Notification{
+		NtfctnID:    "NTF-GAP-506",
+		Account:     "acct-notify",
+		Currency:    "USD",
+		Seq:         1,
+		Direction:   CAMT054DirectionIn,
+		AmountCents: 50000,
+		PostedAt:    time.Now().UTC(),
+		EndToEndID:  "xfer-camt054-lg506",
+		Balances: []CAMT052Balance{
+			{Type: CAMT052BalanceOPBD, Currency: "USD", AmountCents: 40000, At: at},
+		},
+	}
+	doc, err := RenderCAMT054Notification("acct-notify", "MSG-GAP-506", []CAMT054Notification{n})
+	if err != nil {
+		t.Fatalf("RenderCAMT054Notification: %v", err)
+	}
+	report, err := l.ImportCAMT054("acct-notify", doc, CAMT054ImportOptions{})
+	if err != nil {
+		t.Fatalf("ImportCAMT054: %v", err)
+	}
+	if len(report.BalanceMismatches) != 1 {
+		t.Fatalf("got %d mismatches, want 1: %+v", len(report.BalanceMismatches), report.BalanceMismatches)
+	}
+	m := report.BalanceMismatches[0]
+	if m.ReportedCents != 40000 || m.LedgerCents != 50000 {
+		t.Errorf("mismatch = %+v, want reported 40000 / ledger 50000", m)
+	}
+	if report.Items[0].Status != CAMT054Matched {
+		t.Errorf("item status = %q, want matched", report.Items[0].Status)
+	}
+}

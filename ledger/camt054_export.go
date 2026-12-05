@@ -25,8 +25,15 @@ import (
 // ParseCAMT054(ExportCAMT054(...)).Notifications returns the same
 // notifications (NtfctnID carrying the "camt054/<entryID>/1" stable
 // identity, Seq always 1 because each Ntfctn holds exactly one
-// Ntry). The export renders no Bal blocks (LG-505 is import-side
-// only); a re-parsed export therefore carries no Balances.
+// Ntry). Each Ntfctn also carries one Bal block (LG-506): the OPBD
+// opening booked balance at the entry's booking instant, folded
+// from the effective journal rows under the ledger's own half-open
+// rule (rows strictly before the instant — the same fold
+// ImportCAMT054 compares against, so an export re-imported reports
+// no gap). A closing snapshot needs a window boundary a single-entry
+// notification does not carry, so the export states OPBD only; the
+// renderer itself accepts all seven balance types from the caller
+// (see RenderCAMT054Notification).
 // read-only like ExportCAMT053: no journal rows, no hash chain, no
 // version bump.
 //
@@ -102,6 +109,7 @@ type camt054xGrpHdr struct {
 type camt054xNtfctn struct {
 	ID      string         `xml:"Id"`
 	Acct    camt054xAcct   `xml:"Acct"`
+	Bals    []camt052xBal  `xml:"Bal"`
 	Entries []camt054xNtry `xml:"Ntry"`
 }
 
@@ -159,10 +167,17 @@ type camt054xRmtInf struct {
 //
 // Every notification needs a currency, a direction, and a booking
 // date; the amount is emitted absolute with the direction in
-// CdtDbtInd. The document round-trips through ParseCAMT054: parsing
-// the output returns notifications equal to the input (PostedAt
-// normalized to UTC). Fail-loud on anything that would not survive
-// the round trip.
+// CdtDbtInd. A notification's Balances, when present, render as Bal
+// blocks in order (LG-506, the export side of the LG-505 seven-type
+// taxonomy: OPBD/CLBD/ITBD/ITAV/FWAV/CLAV/PRCD accepted, INFO/XPCD
+// and any other unknown type rejected, with the import side's
+// duplicate rule — OPBD/CLBD/PRCD/CLAV one per currency,
+// ITBD/ITAV/FWAV one per currency per instant — applied here too,
+// so a document this renders always re-parses). The document
+// round-trips through ParseCAMT054: parsing the output returns
+// notifications equal to the input (PostedAt normalized to UTC) and
+// the same balances on the statement. Fail-loud on anything that
+// would not survive the round trip.
 func RenderCAMT054Notification(accountID, msgID string, notifications []CAMT054Notification) ([]byte, error) {
 	if strings.TrimSpace(accountID) == "" {
 		return nil, fmt.Errorf("%w: account ID required", ErrInvalidCAMT054Export)
@@ -195,9 +210,53 @@ func RenderCAMT054Notification(accountID, msgID string, notifications []CAMT054N
 		if n.Memo != "" {
 			txDtls.RmtInf = &camt054xRmtInf{Ustrd: []string{n.Memo}}
 		}
+		// Balances (LG-506): same validation as the import side
+		// (ParseCAMT054) — seven types accepted, INFO/XPCD and any
+		// other unknown type rejected, duplicate rule per
+		// notification — so a rendered document always re-parses.
+		// Amounts are emitted absolute with the sign in CdtDbtInd
+		// (see camt052IndicatorOf), the date as a full RFC 3339
+		// instant, exactly like RenderCAMT052Report.
+		seenBal := map[string]bool{}
+		var bals []camt052xBal
+		for j, b := range n.Balances {
+			if b.Type != CAMT052BalanceOPBD && b.Type != CAMT052BalanceCLBD &&
+				b.Type != CAMT052BalanceITBD && b.Type != CAMT052BalanceITAV &&
+				b.Type != CAMT052BalanceFWAV && b.Type != CAMT052BalanceCLAV &&
+				b.Type != CAMT052BalancePRCD {
+				return nil, fmt.Errorf("%w: entry %d Bal %d: bad type %q", ErrInvalidCAMT054Export, i+1, j+1, b.Type)
+			}
+			bcurrency, err := normalizeCurrency(b.Currency)
+			if err != nil {
+				return nil, fmt.Errorf("%w: entry %d Bal %d: bad currency %q", ErrInvalidCAMT054Export, i+1, j+1, b.Currency)
+			}
+			if b.At.IsZero() {
+				return nil, fmt.Errorf("%w: entry %d Bal %d: missing date", ErrInvalidCAMT054Export, i+1, j+1)
+			}
+			key := b.Type + "\x00" + bcurrency
+			if b.Type == CAMT052BalanceITBD || b.Type == CAMT052BalanceITAV ||
+				b.Type == CAMT052BalanceFWAV {
+				key += "\x00" + b.At.Format(time.RFC3339Nano)
+			}
+			if seenBal[key] {
+				return nil, fmt.Errorf("%w: entry %d Bal %d: duplicate %s for %s", ErrInvalidCAMT054Export, i+1, j+1, b.Type, bcurrency)
+			}
+			seenBal[key] = true
+			bamount := b.AmountCents
+			if bamount < 0 {
+				bamount = -bamount
+			}
+			bals = append(bals, camt052xBal{
+				Tp:        camt052xBalTp{CdOrPrtry: camt052xCdOrPrtry{Cd: b.Type}},
+				Amt:       camt053xAmt{Ccy: bcurrency, Value: camt053FormatAmount(bamount)},
+				CdtDbtInd: camt052IndicatorOf(b.AmountCents),
+				Dt:        camt053xDt{DtTm: b.At.UTC().Format(time.RFC3339)},
+			})
+		}
 		doc.Ntfctn.Ntfctns = append(doc.Ntfctn.Ntfctns, camt054xNtfctn{
 			ID:   camt054NotificationID(n),
 			Acct: camt054xAcct{ID: camt054xAcctID{Othr: camt054xOthr{ID: accountID}}},
+			Bals: bals,
 			Entries: []camt054xNtry{{
 				Amt:       camt054xAmt{Ccy: currency, Value: camt053FormatAmount(amount)},
 				CdtDbtInd: ind,
@@ -308,6 +367,17 @@ func (l *Ledger) ExportCAMT054(opts CAMT054ExportOptions) ([]byte, error) {
 			PostedAt:    e.CreatedAt.UTC(),
 			Memo:        e.Memo,
 			EndToEndID:  e2e,
+			// LG-506: one OPBD snapshot — the booked balance just
+			// before this entry posts, folded under the ledger's
+			// own half-open rule (rows strictly before the
+			// booking instant), so the import side's comparison
+			// against the same fold finds no gap.
+			Balances: []CAMT052Balance{{
+				Type:        CAMT052BalanceOPBD,
+				Currency:    e.Currency,
+				AmountCents: l.balanceAtTimeLocked(opts.Account, e.Currency, e.CreatedAt),
+				At:          e.CreatedAt.UTC(),
+			}},
 		})
 	}
 
