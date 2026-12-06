@@ -6210,6 +6210,41 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"requests": requests})
 }
 
+// handleGetCAMT060Request implements GET /exports/camt060/requests/{msg_id}
+// (LG-514): returns the single registered customer camt.060 Account
+// Reporting Request (see ledger.GetCAMT060Request) — the operator's
+// direct view of one queue entry, after spotting its MsgId in the
+// list (LG-513). The shape is the bare CAMT060ApplyResult (no
+// envelope): a fulfilled entry carries its fulfillment credential —
+// fulfilled_at, the report's SHA-256 digest, and its length — an
+// unfulfilled one leaves the digest and length absent and
+// fulfilled_at at the zero time (omitempty does not drop a zero
+// time.Time, the list's convention). The report text itself is never
+// exposed: the record stores the digest only. Error mapping: a blank
+// MsgId is a 400 (the {id} handler convention); a MsgId never applied
+// is a 404 (the fulfill mapping, ledger.ErrUnknownCAMT060Request).
+// Read-only: no version bump, no journal rows, no audit event, no
+// metrics counter, no body to read (a GET handler takes no
+// MaxBytesReader — the MaxBytesReader pin stays 81, the LG-513 list
+// convention).
+func (s *server) handleGetCAMT060Request(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	msgID := strings.TrimSpace(r.PathValue("msg_id"))
+	if msgID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "msg_id is required"})
+		return
+	}
+	rec, ok := s.ledgerFor(r).GetCAMT060Request(msgID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Errorf("%w: MsgId %q", ledger.ErrUnknownCAMT060Request, msgID).Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
 // handleSnapshotExport implements GET /exports/snapshot (LG-383): a
 // JSONL disaster-recovery snapshot export (see
 // ledger.ExportSnapshot, whose inverse is ledger.ImportSnapshot). The
@@ -17142,6 +17177,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /exports/camt060/apply", s.handleCAMT060Apply)
 	mux.HandleFunc("POST /exports/camt060/fulfill", s.handleCAMT060Fulfill)
 	mux.HandleFunc("GET /exports/camt060/requests", s.handleListCAMT060Requests)
+	mux.HandleFunc("GET /exports/camt060/requests/{msg_id}", s.handleGetCAMT060Request)
 	mux.HandleFunc("GET /exports/snapshot", s.handleSnapshotExport)
 	mux.HandleFunc("GET /exports/mt940", s.handleMT940Export)
 	mux.HandleFunc("GET /exports/mt950", s.handleMT950Export)

@@ -9608,6 +9608,21 @@ Semantics:
   /exports/camt060` is already the outbound camt.060 export
   (LG-400); the same path cannot serve both. No pagination (the
   registry is in-memory and small); read-only, no audit event.
+- **Single request** (LG-514) — `GET
+  /exports/camt060/requests/{msg_id}` returns the one registered
+  request named by its `GrpHdr` MsgId — the direct view of a queue
+  entry the operator spotted in the list (LG-513) and wants to check
+  without pulling the whole table: the window and account it was
+  registered with, and its fulfillment state. The shape is the bare
+  `CAMT060ApplyResult` (no envelope): a fulfilled entry carries its
+  fulfillment credential — `fulfilled_at`, the report's SHA-256
+  digest, and its length — an unfulfilled one leaves the digest and
+  length absent and `fulfilled_at` at the zero time (the list's
+  convention). The report text itself is never exposed — the record
+  stores the digest only. A MsgId never applied is `404` (the
+  fulfill mapping, `ErrUnknownCAMT060Request`); a blank MsgId is
+  `400`. Read-only: no audit event, no metrics counter, no body to
+  read (a GET takes no `MaxBytesReader` — the pin stays 81).
 - **Inbound error mapping** — a malformed request is `400`
   (including a lone `until` with no `since`, and a malformed
   IBAN); an IBAN no account registered is `404` (the export
