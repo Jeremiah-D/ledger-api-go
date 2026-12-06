@@ -6132,8 +6132,9 @@ type camt060FulfillRequest struct {
 // never stores. Re-fulfilling the same MsgId is idempotent: the
 // stored credential comes back with `duplicate: true` and nothing
 // is regenerated. Error mapping: a malformed body or a missing
-// MsgId is a 400; a MsgId never applied is a 404; a window that
-// cannot produce a report yet is a 400. The operator identity comes
+// MsgId is a 400; a MsgId never applied is a 404; a cancelled
+// request is a 409 (LG-515, ledger.ErrCAMT060RequestCancelled); a
+// window that cannot produce a report yet is a 400. The operator identity comes
 // from the x-ledger-actor header, like the other operator actions.
 func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 	s.metrics.CAMT060Fulfills.Add(1)
@@ -6167,6 +6168,8 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ledger.ErrUnknownCAMT060Request):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrCAMT060RequestCancelled):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		case errors.Is(err, ledger.ErrInvalidCAMT052Report):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		default:
@@ -6243,6 +6246,53 @@ func (s *server) handleGetCAMT060Request(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
+}
+
+// handleCAMT060CancelRequest implements DELETE
+// /exports/camt060/requests/{msg_id} (LG-515): withdraws a
+// registered customer camt.060 Account Reporting Request (see
+// ledger.CancelCAMT060Request) — the operator's answer to a
+// request that is no longer wanted. The shape is the bare
+// CAMT060ApplyResult (no envelope), the LG-514 single-get shape:
+// the cancelled record, stamped with cancelled_at, still carrying
+// the window and account it was registered with. The record is
+// retained, not deleted, so the single GET and the list keep
+// showing it with its cancellation. The report text itself is
+// never exposed: the record stores the digest only. Error mapping:
+// a blank MsgId is a 400 (the {id} handler convention); a MsgId
+// never applied is a 404 (the fulfill mapping,
+// ledger.ErrUnknownCAMT060Request); a request already fulfilled
+// is a 409 (ledger.ErrCAMT060RequestFulfilled). No body to read (a
+// DELETE takes no MaxBytesReader — the MaxBytesReader pin stays
+// 81, the LG-513 list convention); no metrics counter.
+func (s *server) handleCAMT060CancelRequest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	msgID := strings.TrimSpace(r.PathValue("msg_id"))
+	if msgID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "msg_id is required"})
+		return
+	}
+	actx, ok := s.actorCtx(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.ledgerFor(r).CancelCAMT060Request(msgID, ledger.ActorFromContext(actx))
+	if err != nil {
+		switch {
+		case errors.Is(err, ledger.ErrUnknownCAMT060Request):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrCAMT060RequestFulfilled):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		default:
+			log.Printf("ledger-api-go: DELETE /exports/camt060/requests/{msg_id}: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cancelling camt.060 request failed"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleSnapshotExport implements GET /exports/snapshot (LG-383): a
@@ -17178,6 +17228,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /exports/camt060/fulfill", s.handleCAMT060Fulfill)
 	mux.HandleFunc("GET /exports/camt060/requests", s.handleListCAMT060Requests)
 	mux.HandleFunc("GET /exports/camt060/requests/{msg_id}", s.handleGetCAMT060Request)
+	mux.HandleFunc("DELETE /exports/camt060/requests/{msg_id}", s.handleCAMT060CancelRequest)
 	mux.HandleFunc("GET /exports/snapshot", s.handleSnapshotExport)
 	mux.HandleFunc("GET /exports/mt940", s.handleMT940Export)
 	mux.HandleFunc("GET /exports/mt950", s.handleMT950Export)

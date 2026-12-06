@@ -87,6 +87,17 @@ var (
 	// under the given GrpHdr MsgId: there is nothing to answer.
 	// It is a 404-class error.
 	ErrUnknownCAMT060Request = errors.New("ledger: unknown camt.060 request")
+	// ErrCAMT060RequestFulfilled is returned by
+	// CancelCAMT060Request when the request was already answered:
+	// the fulfillment credential is already out the door, so the
+	// cancellation is a conflict, not a quiet overwrite. It is a
+	// 409-class error.
+	ErrCAMT060RequestFulfilled = errors.New("ledger: camt.060 request already fulfilled")
+	// ErrCAMT060RequestCancelled is returned by
+	// FulfillCAMT060Request when the request was already
+	// cancelled: the operator withdrew the ask, so there is
+	// nothing left to answer. It is a 409-class error.
+	ErrCAMT060RequestCancelled = errors.New("ledger: camt.060 request already cancelled")
 )
 
 // CAMT060Request is the parsed customer-sent ISO 20022
@@ -152,6 +163,13 @@ type CAMT060ApplyResult struct {
 	// ReportLength is the byte length of the generated report;
 	// zero while unfulfilled.
 	ReportLength int `json:"report_length,omitempty"`
+	// CancelledAt is the time the request was withdrawn by
+	// CancelCAMT060Request (LG-515); zero while the request is
+	// still waiting or was answered. A cancelled request is
+	// retained, never deleted — the timestamp is the record of
+	// the withdrawal, and a cancelled request can no longer be
+	// fulfilled.
+	CancelledAt time.Time `json:"cancelled_at,omitempty"`
 }
 
 // camt060inDocument is the wire shape ParseCAMT060 accepts:
@@ -391,7 +409,9 @@ func (l *Ledger) GetCAMT060Request(msgID string) (CAMT060ApplyResult, bool) {
 // its fulfillment credential — FulfilledAt, the report's SHA-256
 // digest, and its length — an unfulfilled one leaves them empty;
 // the record stores the digest only, never the report text, so the
-// list exposes no report content. The list is a read-only view:
+// list exposes no report content. A cancelled entry (LG-515)
+// carries its CancelledAt timestamp, so the operator can tell a
+// withdrawn request from one still waiting. The list is a read-only view:
 // no pagination (the registry is in-memory and small; a large
 // backlog is a separate item) and no new write entry point.
 func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
@@ -408,6 +428,67 @@ func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
 		return out[i].ReceivedAt.Before(out[j].ReceivedAt)
 	})
 	return out
+}
+
+// CancelCAMT060Request withdraws a registered customer camt.060
+// Account Reporting Request (LG-515): the operator's answer to a
+// request that is no longer wanted — the customer withdrew the
+// ask, or the operator spotted a wrong window before answering.
+// The request is looked up by its GrpHdr MsgId — an unknown MsgId
+// is ErrUnknownCAMT060Request (404-class), the same sentinel
+// Fulfill uses. A request already answered cannot be cancelled:
+// its fulfillment credential is already out the door, so the
+// refusal is ErrCAMT060RequestFulfilled (409-class).
+//
+// The record is retained, NOT deleted: CancelledAt is stamped on
+// the stored record, so the single get and the list keep showing
+// the request with its cancellation, and the hash-chained
+// camt060_request_cancelled audit event (MsgId, RequestID) is the
+// durable record of the withdrawal. A cancelled request can no
+// longer be fulfilled (FulfillCAMT060Request refuses it with
+// ErrCAMT060RequestCancelled). Re-cancelling is idempotent — the
+// stored record comes back with the original cancellation time
+// and no second audit event — the apply/fulfill replay
+// convention. Cancelling moves no money and bumps no version.
+func (l *Ledger) CancelCAMT060Request(msgID, actor string) (*CAMT060ApplyResult, error) {
+	if strings.TrimSpace(msgID) == "" {
+		return nil, fmt.Errorf("%w: missing GrpHdr/MsgId", ErrUnknownCAMT060Request)
+	}
+	if actor == "" {
+		actor = "CancelCAMT060Request"
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, ok := l.camt060Requests[msgID]
+	if !ok {
+		return nil, fmt.Errorf("%w: MsgId %q", ErrUnknownCAMT060Request, msgID)
+	}
+	if rec.ReportSHA256 != "" {
+		return nil, fmt.Errorf("%w: MsgId %q", ErrCAMT060RequestFulfilled, msgID)
+	}
+	if !rec.CancelledAt.IsZero() {
+		out := rec
+		return &out, nil
+	}
+	now := time.Now().UTC()
+	rec.CancelledAt = now
+	l.camt060Requests[msgID] = rec
+	l.emitAudit(AuditEvent{
+		Op:            "camt060_request_cancelled",
+		Actor:         actor,
+		TraceID:       msgID,
+		VersionBefore: l.version,
+		VersionAfter:  l.version,
+		Accounts:      []AccountID{rec.Account},
+		Details: map[string]any{
+			"msg_id":       msgID,
+			"request_id":   rec.RequestID,
+			"account":      string(rec.Account),
+			"cancelled_at": now.Format(time.RFC3339),
+		},
+	})
+	out := rec
+	return &out, nil
 }
 
 // CAMT060FulfillResult is the recorded outcome of answering one
@@ -483,7 +564,9 @@ type CAMT060FulfillResult struct {
 // report would not be the report that was answered with. The record
 // stores the digest only, never the report text. A concurrent
 // second fulfiller loses the same way: only one generation and one
-// audit event per MsgId.
+// audit event per MsgId. A cancelled request is refused with
+// ErrCAMT060RequestCancelled (LG-515): the operator withdrew the
+// ask, so there is nothing left to answer.
 func (l *Ledger) FulfillCAMT060Request(msgID, actor string) (*CAMT060FulfillResult, error) {
 	if strings.TrimSpace(msgID) == "" {
 		return nil, fmt.Errorf("%w: missing GrpHdr/MsgId", ErrUnknownCAMT060Request)
@@ -499,6 +582,9 @@ func (l *Ledger) FulfillCAMT060Request(msgID, actor string) (*CAMT060FulfillResu
 	}
 	if rec.ReportSHA256 != "" {
 		return fulfillResultFromRecord(rec, true), nil
+	}
+	if !rec.CancelledAt.IsZero() {
+		return nil, fmt.Errorf("%w: MsgId %q", ErrCAMT060RequestCancelled, msgID)
 	}
 	// The window, with the unbounded defaults: a request with no
 	// window asks for the whole history the ledger holds, and an
@@ -533,6 +619,13 @@ func (l *Ledger) FulfillCAMT060Request(msgID, actor string) (*CAMT060FulfillResu
 	// audit event per MsgId.
 	if cur, ok := l.camt060Requests[msgID]; ok && cur.ReportSHA256 != "" {
 		return fulfillResultFromRecord(cur, true), nil
+	}
+	// A concurrent canceller may have won the same race: the
+	// withdrawal wins too, and this generation is discarded —
+	// fulfilling must not clobber CancelledAt with the stale
+	// pre-cancel copy.
+	if cur, ok := l.camt060Requests[msgID]; ok && !cur.CancelledAt.IsZero() {
+		return nil, fmt.Errorf("%w: MsgId %q", ErrCAMT060RequestCancelled, msgID)
 	}
 	rec.FulfilledAt = now
 	rec.ReportSHA256 = digest

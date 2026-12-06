@@ -9623,6 +9623,20 @@ Semantics:
   fulfill mapping, `ErrUnknownCAMT060Request`); a blank MsgId is
   `400`. Read-only: no audit event, no metrics counter, no body to
   read (a GET takes no `MaxBytesReader` — the pin stays 81).
+- **Cancellation** (LG-515) — `DELETE
+  /exports/camt060/requests/{msg_id}` withdraws a registered
+  request that is no longer wanted — the customer withdrew the
+  ask, or the operator spotted a wrong window before answering.
+  The response is the bare `CAMT060ApplyResult` (the LG-514
+  single-get shape), stamped with `cancelled_at`; the record is
+  retained, not deleted, so the single GET and the list keep
+  showing it with its cancellation, and a cancelled request can
+  no longer be fulfilled (`POST /exports/camt060/fulfill` on it
+  is `409`). One `camt060_request_cancelled` audit event carries
+  the MsgId and RequestID; re-cancelling is idempotent (the
+  stored record, no second event). A request already fulfilled
+  cannot be cancelled (`409`); a MsgId never applied is `404`;
+  a blank MsgId is `400`.
 - **Inbound error mapping** — a malformed request is `400`
   (including a lone `until` with no `since`, and a malformed
   IBAN); an IBAN no account registered is `404` (the export
@@ -9653,7 +9667,7 @@ curl -s 'localhost:8080/exports/camt060?account=alice&since=2026-10-22T09:00:00Z
 Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
 inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request` /
-`ledger.ListCAMT060Requests`.
+`ledger.ListCAMT060Requests` / `ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
 
