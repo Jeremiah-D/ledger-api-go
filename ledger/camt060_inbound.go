@@ -311,8 +311,11 @@ func ParseCAMT060(data []byte) (*CAMT060Request, error) {
 //
 // Idempotency is the GrpHdr MsgId: re-applying the same document
 // returns the stored result with Duplicate set, no second audit
-// event. A MsgId reused for a different request is refused with
-// ErrCAMT060MsgIDConflict.
+// event — unless the request was cancelled, in which case the
+// re-apply is refused with ErrCAMT060RequestCancelled (LG-517):
+// a cancelled request is never revived by re-registration, it
+// re-registers only under a new MsgId. A MsgId reused for a
+// different request is refused with ErrCAMT060MsgIDConflict.
 //
 // The record is in-memory only, like camt026Reports: the
 // hash-chained camt060_request_received audit events are the
@@ -331,6 +334,17 @@ func (l *Ledger) ApplyCAMT060Request(req *CAMT060Request, actor string) (*CAMT06
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if rec, ok := l.camt060Requests[req.MsgID]; ok {
+		// A cancelled request is refused before any field
+		// comparison (LG-517): comparing the fields of a dead
+		// record is meaningless, and a 200 Duplicate would tell
+		// the operator the request is still alive and awaiting
+		// fulfilment when Fulfill would refuse it with the same
+		// sentinel. The record stays, never deleted, never
+		// revived — a cancelled request re-registers only under
+		// a new MsgId.
+		if !rec.CancelledAt.IsZero() {
+			return nil, fmt.Errorf("%w: MsgId %q", ErrCAMT060RequestCancelled, req.MsgID)
+		}
 		if rec.IBAN != iban || rec.RequestID != req.RequestID || rec.HasWindow != req.HasWindow || !rec.FromDate.Equal(req.FromDate) || !rec.ToDate.Equal(req.ToDate) {
 			return nil, fmt.Errorf("%w: MsgId %q", ErrCAMT060MsgIDConflict, req.MsgID)
 		}

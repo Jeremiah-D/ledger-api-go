@@ -6071,9 +6071,12 @@ func (s *server) handleCAMT060Export(w http.ResponseWriter, r *http.Request) {
 // here. No report is generated and no money moves; the reply still
 // goes through the existing ExportCAMT052/053/054, triggered by the
 // operator. The body is the raw camt.060 XML; re-applying a request is
-// idempotent under its GrpHdr MsgId. Error mapping: a malformed
-// request is a 400; an IBAN no account registered is a 404; a MsgId
-// reused for a different request is a 422. The operator identity comes
+// idempotent under its GrpHdr MsgId, except that re-applying a
+// cancelled request is refused (LG-517) — a cancelled request never
+// revives, it re-registers only under a new MsgId. Error mapping: a
+// malformed request is a 400; an IBAN no account registered is a 404;
+// a MsgId reused for a different request is a 422; a cancelled
+// request is a 409. The operator identity comes
 // from the x-ledger-actor header, like the other operator actions.
 func (s *server) handleCAMT060Apply(w http.ResponseWriter, r *http.Request) {
 	s.metrics.CAMT060Applies.Add(1)
@@ -6102,6 +6105,8 @@ func (s *server) handleCAMT060Apply(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ledger.ErrUnknownCAMT060Account):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		case errors.Is(err, ledger.ErrCAMT060RequestCancelled):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		case errors.Is(err, ledger.ErrCAMT060MsgIDConflict):
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		default:
