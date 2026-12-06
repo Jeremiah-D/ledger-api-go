@@ -98,6 +98,12 @@ var (
 	// cancelled: the operator withdrew the ask, so there is
 	// nothing left to answer. It is a 409-class error.
 	ErrCAMT060RequestCancelled = errors.New("ledger: camt.060 request already cancelled")
+	// ErrInvalidCAMT060RequestStatus is returned by
+	// ListCAMT060RequestsByStatus when the status filter names
+	// none of the three queue states: only "pending",
+	// "fulfilled", and "cancelled" are accepted. The HTTP layer
+	// maps it to 400.
+	ErrInvalidCAMT060RequestStatus = errors.New("ledger: invalid camt.060 request status")
 )
 
 // CAMT060Request is the parsed customer-sent ISO 20022
@@ -397,6 +403,55 @@ func (l *Ledger) GetCAMT060Request(msgID string) (CAMT060ApplyResult, bool) {
 		return CAMT060ApplyResult{}, false
 	}
 	return rec, true
+}
+
+// camt060RequestStatus derives the queue state of one recorded
+// camt.060 request (LG-516): "cancelled" when CancelledAt is
+// set, "fulfilled" when the fulfillment credential — the report's
+// SHA-256 digest — is present, "pending" while neither has
+// happened (FulfilledAt zero and CancelledAt zero). The order is
+// safe under the ledger invariants: Fulfill refuses a cancelled
+// request (ErrCAMT060RequestCancelled) and Cancel refuses a
+// fulfilled one (ErrCAMT060RequestFulfilled), so the two markers
+// can never both be set; the digest is the fulfillment marker
+// because a fulfilled record always carries one. This is the one
+// place the three-state determination lives — the list filter,
+// and any future state view, reads it from here.
+func camt060RequestStatus(rec CAMT060ApplyResult) string {
+	if !rec.CancelledAt.IsZero() {
+		return "cancelled"
+	}
+	if rec.ReportSHA256 != "" {
+		return "fulfilled"
+	}
+	return "pending"
+}
+
+// ListCAMT060RequestsByStatus returns the registered camt.060
+// requests in one queue state (LG-516): the filtered half of the
+// ListCAMT060Requests queue view, for an operator who wants only
+// what is still waiting ("pending"), only what is already
+// answered ("fulfilled"), or only what was withdrawn
+// ("cancelled"). The state of each entry is
+// camt060RequestStatus; the order is the list's — ReceivedAt
+// ascending, MsgId tiebreak. An unknown status string is
+// ErrInvalidCAMT060RequestStatus (400-class at the HTTP layer);
+// the empty string is not a status — callers wanting the full
+// list use ListCAMT060Requests.
+func (l *Ledger) ListCAMT060RequestsByStatus(status string) ([]CAMT060ApplyResult, error) {
+	switch status {
+	case "pending", "fulfilled", "cancelled":
+	default:
+		return nil, fmt.Errorf("%w: %q (want pending, fulfilled, or cancelled)", ErrInvalidCAMT060RequestStatus, status)
+	}
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if camt060RequestStatus(rec) == status {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
 }
 
 // ListCAMT060Requests returns every registered camt.060 request

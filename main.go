@@ -6197,7 +6197,13 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // report text itself is never exposed: the record stores the digest
 // only. The route is a sub-resource because GET /exports/camt060 is
 // already the outbound camt.060 export (LG-400) — the same path
-// cannot serve both. Read-only: no version bump, no journal rows,
+// cannot serve both. (LG-516) `?status=pending|fulfilled|cancelled`
+// narrows the list to one queue state — pending while neither
+// fulfilled nor cancelled, fulfilled once the report digest is
+// recorded, cancelled once withdrawn (see
+// ledger.ListCAMT060RequestsByStatus); an unknown status value is
+// a 400, and a missing or empty `?status=` keeps the full list.
+// Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
 // convention; the pin stays 81).
@@ -6206,7 +6212,17 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	requests := s.ledgerFor(r).ListCAMT060Requests()
+	var requests []ledger.CAMT060ApplyResult
+	if status := r.URL.Query().Get("status"); status == "" {
+		requests = s.ledgerFor(r).ListCAMT060Requests()
+	} else {
+		filtered, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		requests = filtered
+	}
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}
 	}

@@ -9608,6 +9608,12 @@ Semantics:
   /exports/camt060` is already the outbound camt.060 export
   (LG-400); the same path cannot serve both. No pagination (the
   registry is in-memory and small); read-only, no audit event.
+  `?status=` (LG-516) narrows the queue to one state —
+  `pending` (still waiting: neither fulfilled nor cancelled),
+  `fulfilled` (answered, carrying its fulfillment credential), or
+  `cancelled` (withdrawn, carrying `cancelled_at`) — in the same
+  receipt order; a missing or empty `?status=` keeps the full
+  list, and an unknown value is `400`.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
   request named by its `GrpHdr` MsgId — the direct view of a queue
