@@ -9652,6 +9652,24 @@ Semantics:
   with `?status=`/`?account=` (a record must match all of
   them) and with `?limit=`/`?offset=` (filter first, then skip,
   then truncate).
+  `?report_from=`/`?report_to=` (LG-523, RFC 3339) narrow the
+  list to the requests whose *requested reporting period*
+  intersects the query window — the half-open interval
+  `[from_date, to_date)` the customer asked to be reported on,
+  not the receipt time (LG-521's dimension): a request ending
+  where the query starts, or starting where it ends, does not
+  match, and a request that asked for no period never matches,
+  however wide the query. An open-ended request (`to_date`
+  absent) runs to +infinity, so a lone `?report_from=` keeps
+  every request still open past that instant; a lone
+  `?report_to=` keeps every request that starts before it. A
+  non-RFC 3339 value is `400` (the `handlePain001Export`
+  wording), a `report_from` later than `report_to` is `400`,
+  and an equal pair is a valid empty window (no intersection,
+  even for a request spanning the instant). The report window
+  composes with `?status=`/`?account=`/`?from=`/`?to=` (a
+  record must match all of them) and with `?limit=`/`?offset=`
+  (filter first, then skip, then truncate).
   Read-only, no audit event.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
@@ -9715,6 +9733,7 @@ inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.ListCAMT060Requests` / `ledger.ListCAMT060RequestsLimited` /
 `ledger.ListCAMT060RequestsPaged` /
 `ledger.ListCAMT060RequestsByReceivedWindow` /
+`ledger.ListCAMT060RequestsByReportWindow` /
 `ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)

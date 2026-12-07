@@ -6312,12 +6312,39 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from must not be after to"})
 		return
 	}
+	// LG-523: the report window is the customer's requested
+	// reporting period (FromDate/ToDate), a different time
+	// dimension from the LG-521 receipt window above — same
+	// RFC 3339 parsing and the same inverted-window 400, with
+	// the parameter named in the message.
+	var reportFrom, reportTo time.Time
+	if raw := r.URL.Query().Get("report_from"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "report_from must be RFC 3339"})
+			return
+		}
+		reportFrom = t
+	}
+	if raw := r.URL.Query().Get("report_to"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "report_to must be RFC 3339"})
+			return
+		}
+		reportTo = t
+	}
+	if !reportFrom.IsZero() && !reportTo.IsZero() && reportFrom.After(reportTo) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "report_from must not be after report_to"})
+		return
+	}
 	// Every filter composes before the single pagination pass
 	// below: status and account narrow first (the LG-516/LG-519
-	// branches), then the LG-521 window narrows the result, then
-	// the LG-522 sort reverses the filtered list when desc is
-	// asked for, then pageCAMT060Requests skips and truncates
-	// once. The unfiltered branch takes the plain list here and
+	// branches), then the LG-521 received window narrows the
+	// result, then the LG-523 report window narrows it by the
+	// requested reporting period, then the LG-522 sort reverses
+	// the filtered list when desc is asked for, then
+	// pageCAMT060Requests skips and truncates once. The unfiltered branch takes the plain list here and
 	// pages it below — the same order
 	// ListCAMT060RequestsPaged uses, so the no-filter behaviour
 	// is unchanged.
@@ -6369,6 +6396,27 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		byWindow := s.ledgerFor(r).ListCAMT060RequestsByReceivedWindow(from, to)
 		keep := make(map[string]struct{}, len(byWindow))
 		for _, rec := range byWindow {
+			keep[rec.MsgID] = struct{}{}
+		}
+		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))
+		for _, rec := range filtered {
+			if _, ok := keep[rec.MsgID]; ok {
+				narrowed = append(narrowed, rec)
+			}
+		}
+		filtered = narrowed
+	}
+	if !reportFrom.IsZero() || !reportTo.IsZero() {
+		// LG-523: the report-window filter lives in the ledger
+		// (via ListCAMT060RequestsByReportWindow), so the
+		// handler intersects the two filtered lists by MsgId —
+		// the registry key — the same way the received-window
+		// block above does, keeping the filtered list's receipt
+		// order. A windowless request never appears in the
+		// ledger result, so it drops out here.
+		byReportWindow := s.ledgerFor(r).ListCAMT060RequestsByReportWindow(reportFrom, reportTo)
+		keep := make(map[string]struct{}, len(byReportWindow))
+		for _, rec := range byReportWindow {
 			keep[rec.MsgID] = struct{}{}
 		}
 		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))

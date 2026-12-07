@@ -522,6 +522,59 @@ func (l *Ledger) ListCAMT060RequestsByReceivedWindow(from, to time.Time) []CAMT0
 	return out
 }
 
+// ListCAMT060RequestsByReportWindow returns the registered
+// camt.060 requests whose requested reporting period intersects
+// the query window [from, to) (LG-523): the period-view half of
+// the ListCAMT060Requests queue view, for an operator who wants
+// only the requests asking for a given statement period —
+// "everyone who asked for December" — without pulling the whole
+// table and filtering client-side. The window is over the
+// request's inner report window FromDate/ToDate (the period the
+// customer asked to be reported on), never over ReceivedAt (the
+// registration receipt time, LG-521's dimension) — the two are
+// orthogonal filters on the same list. Overlap is the half-open
+// interval intersection: the later of the two starts must be
+// strictly before the earlier of the two ends, so a request
+// ending where the query starts, or starting where it ends,
+// does not match. A zero query endpoint means no bound on that
+// side; a ToDate of zero is an open-ended request (+inf), so a
+// lone from matches every request still open past it. A request
+// with no window (HasWindow=false) never matches — it asked for
+// no reporting period. An empty query window (from == to) matches
+// nothing: the intersection with an empty interval is empty,
+// even for a request spanning the instant. The order is the
+// list's — ReceivedAt ascending, MsgId tiebreak.
+func (l *Ledger) ListCAMT060RequestsByReportWindow(from, to time.Time) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if !rec.HasWindow {
+			continue
+		}
+		// The intersection starts at the later of the two
+		// starts and ends at the earlier of the two ends; a
+		// zero ToDate is +inf (open-ended request) and a zero
+		// query end is +inf (unbounded query).
+		lower := rec.FromDate
+		if !from.IsZero() && from.After(lower) {
+			lower = from
+		}
+		hasUpper := false
+		var upper time.Time
+		if !rec.ToDate.IsZero() {
+			upper, hasUpper = rec.ToDate, true
+		}
+		if !to.IsZero() && (!hasUpper || to.Before(upper)) {
+			upper, hasUpper = to, true
+		}
+		if hasUpper && !lower.Before(upper) {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
 // ListCAMT060Requests returns every registered camt.060 request
 // (LG-513): the operator's queue view over the registry
 // ApplyCAMT060Request fills and FulfillCAMT060Request answers —
