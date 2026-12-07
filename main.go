@@ -6278,6 +6278,17 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	// LG-522: the sort is a presentation order only — asc (and the
+	// missing/empty default) keep receipt order, desc reverses it
+	// after filtering and before pagination. Anything else is a
+	// 400; the value is case-sensitive, never silently folded.
+	sort := r.URL.Query().Get("sort")
+	switch sort {
+	case "", "asc", "desc":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sort: must be asc or desc"})
+		return
+	}
 	status := r.URL.Query().Get("status")
 	account := r.URL.Query().Get("account")
 	var from, to time.Time
@@ -6304,10 +6315,12 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 	// Every filter composes before the single pagination pass
 	// below: status and account narrow first (the LG-516/LG-519
 	// branches), then the LG-521 window narrows the result, then
-	// pageCAMT060Requests skips and truncates once. The
-	// unfiltered branch takes the plain list here and pages it
-	// below — the same order ListCAMT060RequestsPaged uses, so
-	// the no-filter behaviour is unchanged.
+	// the LG-522 sort reverses the filtered list when desc is
+	// asked for, then pageCAMT060Requests skips and truncates
+	// once. The unfiltered branch takes the plain list here and
+	// pages it below — the same order
+	// ListCAMT060RequestsPaged uses, so the no-filter behaviour
+	// is unchanged.
 	var filtered []ledger.CAMT060ApplyResult
 	switch {
 	case status == "" && account == "":
@@ -6365,6 +6378,16 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		filtered = narrowed
+	}
+	if sort == "desc" {
+		// LG-522: reverse the already-filtered list in place —
+		// every branch above hands back its own fresh slice
+		// (ListCAMT060Requests builds one; the intersections
+		// build new ones), never the registry — so pagination
+		// then takes the newest N. asc keeps receipt order.
+		for i, j := 0, len(filtered)-1; i < j; i, j = i+1, j-1 {
+			filtered[i], filtered[j] = filtered[j], filtered[i]
+		}
 	}
 	requests := pageCAMT060Requests(filtered, limit, offset)
 	if requests == nil {

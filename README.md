@@ -9617,7 +9617,12 @@ Semantics:
   page of ten — filter first, then skip, then truncate; a missing
   or empty `?offset=`, or `?offset=0`, means no skip, an offset
   at or past the list returns an empty `requests` array, and a
-  non-integer or negative value is `400`. Read-only, no audit event.
+  non-integer or negative value is `400`. `?sort=asc|desc`
+  (LG-522) orders the already-filtered list by `received_at` —
+  `asc` (the default, and a missing or empty value) is receipt
+  order, `desc` is newest first; the sort runs before
+  `?limit=`/`?offset=`, so `?sort=desc&limit=1` is the newest
+  request, and an unknown value is `400`. Read-only, no audit event.
   `?status=` (LG-516) narrows the queue to one state —
   `pending` (still waiting: neither fulfilled nor cancelled),
   `fulfilled` (answered, carrying its fulfillment credential), or
