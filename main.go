@@ -6226,6 +6226,17 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // answers 200 with an empty `requests` array, not 400 — a filter
 // value is not an enum — and a missing or empty `?account=`
 // keeps the full list.
+// (LG-520) `?offset=N` skips the first N rows of the (already
+// filtered) list in receipt order, so `?limit=10&offset=20` is
+// the third page of ten — the follow-up LG-518 declined ("不加
+// ?offset=（本项只封顶行数，翻页另案）"). Filter first, then skip,
+// then truncate: `?status=pending&offset=1` is the second pending
+// request, not the second request overall. A missing or empty
+// `?offset=`, or `?offset=0`, means no skip; an offset at or past
+// the (filtered) list answers 200 with an empty `requests` array,
+// not 400. A non-integer or negative value is a 400 with the
+// "invalid offset: must be a non-negative integer" wording, the
+// `?limit=` convention mirrored. No cursor pagination.
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6244,21 +6255,30 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		var err error
+		offset, err = strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid offset: must be a non-negative integer"})
+			return
+		}
+	}
 	status := r.URL.Query().Get("status")
 	account := r.URL.Query().Get("account")
 	var requests []ledger.CAMT060ApplyResult
 	switch {
 	case status == "" && account == "":
-		requests = s.ledgerFor(r).ListCAMT060RequestsLimited(limit)
+		requests = s.ledgerFor(r).ListCAMT060RequestsPaged(limit, offset)
 	case account == "":
 		filtered, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		requests = filtered
+		requests = pageCAMT060Requests(filtered, limit, offset)
 	case status == "":
-		requests = s.ledgerFor(r).ListCAMT060RequestsByAccount(account)
+		requests = pageCAMT060Requests(s.ledgerFor(r).ListCAMT060RequestsByAccount(account), limit, offset)
 	default:
 		// Both filters: a record must match both. The status
 		// determination lives in the ledger
@@ -6284,14 +6304,34 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 				requests = append(requests, rec)
 			}
 		}
-	}
-	if limit > 0 && len(requests) > limit {
-		requests = requests[:limit]
+		requests = pageCAMT060Requests(requests, limit, offset)
 	}
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"requests": requests})
+}
+
+// pageCAMT060Requests applies the LG-520 offset then the LG-518
+// limit to an already-filtered camt.060 request list (LG-520):
+// skip offset rows first, then truncate to limit — the same
+// order ledger.ListCAMT060RequestsPaged uses on the unfiltered
+// list, so every branch of handleListCAMT060Requests pages
+// exactly once. An offset <= 0 means no skip; an offset at or
+// past the list returns an empty (non-nil) slice; a limit <= 0
+// means no cap. The input is a fresh copy, so slicing it cannot
+// touch the registry.
+func pageCAMT060Requests(requests []ledger.CAMT060ApplyResult, limit, offset int) []ledger.CAMT060ApplyResult {
+	if offset > 0 {
+		if offset >= len(requests) {
+			return []ledger.CAMT060ApplyResult{}
+		}
+		requests = requests[offset:]
+	}
+	if limit > 0 && len(requests) > limit {
+		requests = requests[:limit]
+	}
+	return requests
 }
 
 // handleGetCAMT060Request implements GET /exports/camt060/requests/{msg_id}

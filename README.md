@@ -9612,7 +9612,12 @@ Semantics:
   is the first pending request; a missing or empty `?limit=`, or
   `?limit=0`, means no cap, a limit larger than the registry
   returns the whole list, and a non-integer or negative value is
-  `400`. Read-only, no audit event.
+  `400`. `?offset=N` (LG-520) skips the first N rows of the
+  already-filtered list, so `?limit=10&offset=20` is the third
+  page of ten — filter first, then skip, then truncate; a missing
+  or empty `?offset=`, or `?offset=0`, means no skip, an offset
+  at or past the list returns an empty `requests` array, and a
+  non-integer or negative value is `400`. Read-only, no audit event.
   `?status=` (LG-516) narrows the queue to one state —
   `pending` (still waiting: neither fulfilled nor cancelled),
   `fulfilled` (answered, carrying its fulfillment credential), or
@@ -9690,6 +9695,7 @@ Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
 inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request` /
 `ledger.ListCAMT060Requests` / `ledger.ListCAMT060RequestsLimited` /
+`ledger.ListCAMT060RequestsPaged` /
 `ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)

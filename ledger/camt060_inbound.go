@@ -508,7 +508,8 @@ func (l *Ledger) ListCAMT060RequestsByAccount(iban string) []CAMT060ApplyResult 
 // carries its CancelledAt timestamp, so the operator can tell a
 // withdrawn request from one still waiting. The list is a read-only view:
 // no pagination in this view — callers wanting a row cap use
-// ListCAMT060RequestsLimited (LG-518) — and no new write entry point.
+// ListCAMT060RequestsLimited (LG-518), callers wanting a page
+// use ListCAMT060RequestsPaged (LG-520) — and no new write entry point.
 func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -536,6 +537,31 @@ func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
 // cannot touch the registry.
 func (l *Ledger) ListCAMT060RequestsLimited(limit int) []CAMT060ApplyResult {
 	all := l.ListCAMT060Requests()
+	if limit <= 0 || limit >= len(all) {
+		return all
+	}
+	return all[:limit]
+}
+
+// ListCAMT060RequestsPaged returns a page of the
+// ListCAMT060Requests queue view (LG-520): the offset is skipped
+// first, then the result is capped at limit rows — so
+// (limit=10, offset=20) is the third page of ten, in the list's
+// order (ReceivedAt ascending, MsgId tiebreak). An offset <= 0
+// means no skip; an offset at or past the registry returns an
+// empty slice, not an error — a page past the end is empty, not
+// illegal. A limit <= 0 means no cap (the
+// ListCAMT060RequestsLimited convention). The returned slice is
+// the list's own fresh copy, so skipping and truncating it cannot
+// touch the registry.
+func (l *Ledger) ListCAMT060RequestsPaged(limit, offset int) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	if offset > 0 {
+		if offset >= len(all) {
+			return []CAMT060ApplyResult{}
+		}
+		all = all[offset:]
+	}
 	if limit <= 0 || limit >= len(all) {
 		return all
 	}
