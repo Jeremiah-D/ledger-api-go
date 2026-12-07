@@ -494,6 +494,34 @@ func (l *Ledger) ListCAMT060RequestsByAccount(iban string) []CAMT060ApplyResult 
 	return out
 }
 
+// ListCAMT060RequestsByReceivedWindow returns the registered
+// camt.060 requests received inside the half-open window [from,
+// to) (LG-521): the time-view half of the ListCAMT060Requests
+// queue view, for an operator who wants only the requests that
+// landed in one reconciliation window — a day's intake, say —
+// without pulling the whole table and filtering client-side. The
+// window is over ReceivedAt, the registration receipt time, never
+// over the request's inner report window FromDate/ToDate (the
+// period the customer asked to be reported on, a different
+// question). A zero endpoint means no bound on that side, so a
+// lone from is "since then" and a lone to is "before then"; both
+// zero is the full list. The order is the list's — ReceivedAt
+// ascending, MsgId tiebreak.
+func (l *Ledger) ListCAMT060RequestsByReceivedWindow(from, to time.Time) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if !from.IsZero() && rec.ReceivedAt.Before(from) {
+			continue
+		}
+		if !to.IsZero() && !rec.ReceivedAt.Before(to) {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
 // ListCAMT060Requests returns every registered camt.060 request
 // (LG-513): the operator's queue view over the registry
 // ApplyCAMT060Request fills and FulfillCAMT060Request answers —

@@ -6237,6 +6237,20 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // not 400. A non-integer or negative value is a 400 with the
 // "invalid offset: must be a non-negative integer" wording, the
 // `?limit=` convention mirrored. No cursor pagination.
+// (LG-521) `?from=`/`?to=` (RFC 3339) narrow the list to the
+// requests received inside the half-open window [from, to) —
+// ReceivedAt, the registration receipt time, never the request's
+// inner report window FromDate/ToDate (the period the customer
+// asked to be reported on). A missing or empty bound means no
+// bound on that side, so a lone `?from=` is "since then" and a
+// lone `?to=` is "before then"; a non-RFC 3339 value is a 400
+// with the handlePain001Export wording ("from must be RFC 3339" /
+// "to must be RFC 3339"), and a from later than to is a 400
+// ("from must not be after to") — an equal from and to is a valid
+// empty window. The window composes with `?status=`/`?account=`
+// (a record must match all of them) and with `?limit=`/`?offset=`
+// (filter first, then skip, then truncate: the window never
+// reorders or widens the list).
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6266,19 +6280,47 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 	}
 	status := r.URL.Query().Get("status")
 	account := r.URL.Query().Get("account")
-	var requests []ledger.CAMT060ApplyResult
+	var from, to time.Time
+	if raw := r.URL.Query().Get("from"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from must be RFC 3339"})
+			return
+		}
+		from = t
+	}
+	if raw := r.URL.Query().Get("to"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "to must be RFC 3339"})
+			return
+		}
+		to = t
+	}
+	if !from.IsZero() && !to.IsZero() && from.After(to) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from must not be after to"})
+		return
+	}
+	// Every filter composes before the single pagination pass
+	// below: status and account narrow first (the LG-516/LG-519
+	// branches), then the LG-521 window narrows the result, then
+	// pageCAMT060Requests skips and truncates once. The
+	// unfiltered branch takes the plain list here and pages it
+	// below — the same order ListCAMT060RequestsPaged uses, so
+	// the no-filter behaviour is unchanged.
+	var filtered []ledger.CAMT060ApplyResult
 	switch {
 	case status == "" && account == "":
-		requests = s.ledgerFor(r).ListCAMT060RequestsPaged(limit, offset)
+		filtered = s.ledgerFor(r).ListCAMT060Requests()
 	case account == "":
-		filtered, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
+		var err error
+		filtered, err = s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		requests = pageCAMT060Requests(filtered, limit, offset)
 	case status == "":
-		requests = pageCAMT060Requests(s.ledgerFor(r).ListCAMT060RequestsByAccount(account), limit, offset)
+		filtered = s.ledgerFor(r).ListCAMT060RequestsByAccount(account)
 	default:
 		// Both filters: a record must match both. The status
 		// determination lives in the ledger
@@ -6298,14 +6340,33 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		for _, rec := range byAccount {
 			keep[rec.MsgID] = struct{}{}
 		}
-		requests = make([]ledger.CAMT060ApplyResult, 0, len(byStatus))
+		filtered = make([]ledger.CAMT060ApplyResult, 0, len(byStatus))
 		for _, rec := range byStatus {
 			if _, ok := keep[rec.MsgID]; ok {
-				requests = append(requests, rec)
+				filtered = append(filtered, rec)
 			}
 		}
-		requests = pageCAMT060Requests(requests, limit, offset)
 	}
+	if !from.IsZero() || !to.IsZero() {
+		// The window filter lives in the ledger (via
+		// ListCAMT060RequestsByReceivedWindow), so the handler
+		// intersects the two filtered lists by MsgId — the
+		// registry key — the same way the status/account pair
+		// above does, keeping the filtered list's receipt order.
+		byWindow := s.ledgerFor(r).ListCAMT060RequestsByReceivedWindow(from, to)
+		keep := make(map[string]struct{}, len(byWindow))
+		for _, rec := range byWindow {
+			keep[rec.MsgID] = struct{}{}
+		}
+		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))
+		for _, rec := range filtered {
+			if _, ok := keep[rec.MsgID]; ok {
+				narrowed = append(narrowed, rec)
+			}
+		}
+		filtered = narrowed
+	}
+	requests := pageCAMT060Requests(filtered, limit, offset)
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}
 	}

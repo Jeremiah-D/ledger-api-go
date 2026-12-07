@@ -9634,6 +9634,19 @@ Semantics:
   truncate). An unknown IBAN answers `200` with an empty
   `requests` array, not `400` — a filter value is not an enum —
   and a missing or empty `?account=` keeps the full list.
+  `?from=`/`?to=` (LG-521, RFC 3339) narrow the list to the
+  requests received inside the half-open window `[from, to)` —
+  `received_at`, the registration receipt time, never the
+  request's inner report window (`from_date`/`to_date`, the
+  period the customer asked to be reported on): a missing or
+  empty bound means no bound on that side, so a lone `?from=`
+  is "since then" and a lone `?to=` is "before then". A
+  non-RFC 3339 value is `400` (the `handlePain001Export`
+  wording), a `from` later than `to` is `400`, and an equal
+  `from` and `to` is a valid empty window. The window composes
+  with `?status=`/`?account=` (a record must match all of
+  them) and with `?limit=`/`?offset=` (filter first, then skip,
+  then truncate).
   Read-only, no audit event.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
@@ -9696,6 +9709,7 @@ inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request` /
 `ledger.ListCAMT060Requests` / `ledger.ListCAMT060RequestsLimited` /
 `ledger.ListCAMT060RequestsPaged` /
+`ledger.ListCAMT060RequestsByReceivedWindow` /
 `ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
