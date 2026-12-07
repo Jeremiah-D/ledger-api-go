@@ -9619,6 +9619,17 @@ Semantics:
   `cancelled` (withdrawn, carrying `cancelled_at`) — in the same
   receipt order; a missing or empty `?status=` keeps the full
   list, and an unknown value is `400`.
+  `?account=<iban>` (LG-519) narrows the list to the requests
+  against one customer's IBAN — the only account identifier the
+  operator side knows, never the internal account ID: the value
+  is normalized the same way the registry stores it (spaces
+  stripped, uppercased), so a lowercase or space-grouped IBAN
+  still hits. It composes with `?status=` (a record must match
+  both to be selected) and with `?limit=` (filter first, then
+  truncate). An unknown IBAN answers `200` with an empty
+  `requests` array, not `400` — a filter value is not an enum —
+  and a missing or empty `?account=` keeps the full list.
+  Read-only, no audit event.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
   request named by its `GrpHdr` MsgId — the direct view of a queue

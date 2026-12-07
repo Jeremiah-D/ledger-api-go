@@ -6215,6 +6215,17 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // `?limit=`, or `?limit=0`, means no cap (the
 // handleListScheduleRuns convention); a non-integer or negative
 // value is a 400 with the same "invalid limit" wording.
+// (LG-519) `?account=<iban>` narrows the list to the requests
+// against one customer's IBAN — the only account identifier the
+// operator side knows (never the internal account ID, see
+// ledger.ListCAMT060RequestsByAccount): the value is normalized
+// the same way the registry stores it (spaces stripped,
+// uppercased), so a lowercase or space-grouped IBAN still hits;
+// it composes with `?status=` (a record must match both) and
+// with `?limit=` (filter first, then truncate). An unknown IBAN
+// answers 200 with an empty `requests` array, not 400 — a filter
+// value is not an enum — and a missing or empty `?account=`
+// keeps the full list.
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6233,19 +6244,49 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	status := r.URL.Query().Get("status")
+	account := r.URL.Query().Get("account")
 	var requests []ledger.CAMT060ApplyResult
-	if status := r.URL.Query().Get("status"); status == "" {
+	switch {
+	case status == "" && account == "":
 		requests = s.ledgerFor(r).ListCAMT060RequestsLimited(limit)
-	} else {
+	case account == "":
 		filtered, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		requests = filtered
-		if limit > 0 && len(requests) > limit {
-			requests = requests[:limit]
+	case status == "":
+		requests = s.ledgerFor(r).ListCAMT060RequestsByAccount(account)
+	default:
+		// Both filters: a record must match both. The status
+		// determination lives in the ledger
+		// (camt060RequestStatus, via ListCAMT060RequestsByStatus)
+		// and the IBAN normalization lives there too (via
+		// ListCAMT060RequestsByAccount), so the handler
+		// intersects the two filtered lists by MsgId — the
+		// registry key — keeping the status list's receipt
+		// order, instead of re-deriving either filter here.
+		byStatus, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
 		}
+		byAccount := s.ledgerFor(r).ListCAMT060RequestsByAccount(account)
+		keep := make(map[string]struct{}, len(byAccount))
+		for _, rec := range byAccount {
+			keep[rec.MsgID] = struct{}{}
+		}
+		requests = make([]ledger.CAMT060ApplyResult, 0, len(byStatus))
+		for _, rec := range byStatus {
+			if _, ok := keep[rec.MsgID]; ok {
+				requests = append(requests, rec)
+			}
+		}
+	}
+	if limit > 0 && len(requests) > limit {
+		requests = requests[:limit]
 	}
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}

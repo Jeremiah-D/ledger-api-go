@@ -468,6 +468,32 @@ func (l *Ledger) ListCAMT060RequestsByStatus(status string) ([]CAMT060ApplyResul
 	return out, nil
 }
 
+// ListCAMT060RequestsByAccount returns the registered camt.060
+// requests against one account IBAN (LG-519): the customer-view
+// half of the ListCAMT060Requests queue view, for an operator
+// who wants one customer's requests without pulling the whole
+// table and filtering client-side. The query value is normalized
+// with normalizeIBAN (spaces stripped, uppercased) before it is
+// compared with the record IBANs — the registry stores the
+// normalized form, so a lowercase or space-grouped query still
+// hits. The filter is by IBAN only, never by the internal
+// AccountID: the operator side knows the IBAN, not the ledger's
+// internal account. An IBAN no request named answers an empty
+// slice, not an error — a filter value is not an enum
+// (LG-516's 400 is only for illegal enum values). The order is
+// the list's — ReceivedAt ascending, MsgId tiebreak.
+func (l *Ledger) ListCAMT060RequestsByAccount(iban string) []CAMT060ApplyResult {
+	norm := normalizeIBAN(iban)
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if rec.IBAN == norm {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 // ListCAMT060Requests returns every registered camt.060 request
 // (LG-513): the operator's queue view over the registry
 // ApplyCAMT060Request fills and FulfillCAMT060Request answers —
