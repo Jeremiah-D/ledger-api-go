@@ -481,8 +481,8 @@ func (l *Ledger) ListCAMT060RequestsByStatus(status string) ([]CAMT060ApplyResul
 // list exposes no report content. A cancelled entry (LG-515)
 // carries its CancelledAt timestamp, so the operator can tell a
 // withdrawn request from one still waiting. The list is a read-only view:
-// no pagination (the registry is in-memory and small; a large
-// backlog is a separate item) and no new write entry point.
+// no pagination in this view — callers wanting a row cap use
+// ListCAMT060RequestsLimited (LG-518) — and no new write entry point.
 func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -497,6 +497,23 @@ func (l *Ledger) ListCAMT060Requests() []CAMT060ApplyResult {
 		return out[i].ReceivedAt.Before(out[j].ReceivedAt)
 	})
 	return out
+}
+
+// ListCAMT060RequestsLimited returns the ListCAMT060Requests queue
+// view capped at limit rows (LG-518): the first limit entries in
+// the list's order — ReceivedAt ascending, MsgId tiebreak — so an
+// operator paging a large backlog sees the oldest waiting requests
+// first. A limit <= 0 means no cap (the ListScheduleRuns
+// convention), returning the full list; a limit larger than the
+// registry returns the whole list, never a padded one. The
+// returned slice is the list's own fresh copy, so truncating it
+// cannot touch the registry.
+func (l *Ledger) ListCAMT060RequestsLimited(limit int) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	if limit <= 0 || limit >= len(all) {
+		return all
+	}
+	return all[:limit]
 }
 
 // CancelCAMT060Request withdraws a registered customer camt.060

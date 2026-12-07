@@ -9606,8 +9606,13 @@ Semantics:
   The report text itself is never exposed — the record stores the
   digest only. The list lives under `/requests` because `GET
   /exports/camt060` is already the outbound camt.060 export
-  (LG-400); the same path cannot serve both. No pagination (the
-  registry is in-memory and small); read-only, no audit event.
+  (LG-400); the same path cannot serve both. `?limit=N` (LG-518)
+  caps the rows to the first N in receipt order — applied after
+  `?status=` when both are given, so `?status=pending&limit=1`
+  is the first pending request; a missing or empty `?limit=`, or
+  `?limit=0`, means no cap, a limit larger than the registry
+  returns the whole list, and a non-integer or negative value is
+  `400`. Read-only, no audit event.
   `?status=` (LG-516) narrows the queue to one state —
   `pending` (still waiting: neither fulfilled nor cancelled),
   `fulfilled` (answered, carrying its fulfillment credential), or
@@ -9673,7 +9678,8 @@ curl -s 'localhost:8080/exports/camt060?account=alice&since=2026-10-22T09:00:00Z
 Go: `ledger.ExportCAMT060` / `ledger.RenderCAMT060Request`;
 inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.GetCAMT060Request` / `ledger.FulfillCAMT060Request` /
-`ledger.ListCAMT060Requests` / `ledger.CancelCAMT060Request`.
+`ledger.ListCAMT060Requests` / `ledger.ListCAMT060RequestsLimited` /
+`ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
 

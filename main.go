@@ -6208,6 +6208,13 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // recorded, cancelled once withdrawn (see
 // ledger.ListCAMT060RequestsByStatus); an unknown status value is
 // a 400, and a missing or empty `?status=` keeps the full list.
+// (LG-518) `?limit=N` caps the rows returned to the first N in
+// receipt order — applied after the `?status=` filter when both
+// are given, so `?status=pending&limit=1` is the first pending
+// request, not the first request overall. A missing or empty
+// `?limit=`, or `?limit=0`, means no cap (the
+// handleListScheduleRuns convention); a non-integer or negative
+// value is a 400 with the same "invalid limit" wording.
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6217,9 +6224,18 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		var err error
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid limit: must be a non-negative integer"})
+			return
+		}
+	}
 	var requests []ledger.CAMT060ApplyResult
 	if status := r.URL.Query().Get("status"); status == "" {
-		requests = s.ledgerFor(r).ListCAMT060Requests()
+		requests = s.ledgerFor(r).ListCAMT060RequestsLimited(limit)
 	} else {
 		filtered, err := s.ledgerFor(r).ListCAMT060RequestsByStatus(status)
 		if err != nil {
@@ -6227,6 +6243,9 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		requests = filtered
+		if limit > 0 && len(requests) > limit {
+			requests = requests[:limit]
+		}
 	}
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}
