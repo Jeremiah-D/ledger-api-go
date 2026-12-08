@@ -9601,9 +9601,13 @@ Semantics:
   (`0001-01-01T00:00:00Z`; `omitempty` does not drop a zero
   `time.Time`, the same shape as `from_date`/`to_date` on a
   windowless request). The response
-  is a `{"requests": [...]}` envelope (an empty array, never null,
+  is a `{"requests": [...], "total": N}` envelope (an empty array, never null,
   when nothing is registered), following `GET /compliance/sar`.
-  The report text itself is never exposed — the record stores the
+  (LG-524) `total` is the count after every filter and before
+  `?limit=`/`?offset=` — the size of the filtered queue, not the
+  page — so it is unaffected by paging, and an empty registry
+  answers `total: 0` with `requests` still `[]`. The report text
+  itself is never exposed — the record stores the
   digest only. The list lives under `/requests` because `GET
   /exports/camt060` is already the outbound camt.060 export
   (LG-400); the same path cannot serve both. `?limit=N` (LG-518)

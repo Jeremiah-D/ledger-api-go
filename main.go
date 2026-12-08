@@ -6192,8 +6192,11 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // operator's queue view over the registry POST
 // /exports/camt060/apply fills and POST /exports/camt060/fulfill
 // answers, in ReceivedAt ascending order. The shape follows GET
-// /compliance/sar: a {"requests": [...]} envelope, an empty array
-// (never null) when nothing is registered. A fulfilled entry carries
+// /compliance/sar: a {"requests": [...], "total": N} envelope,
+// an empty array (never null) when nothing is registered, and
+// total is the filtered count before ?limit=/?offset= (LG-524) —
+// the size of the filtered queue, not the page — so the operator
+// can page without re-asking the full list. A fulfilled entry carries
 // its fulfillment credential — fulfilled_at, the report's SHA-256
 // digest, and its length; an unfulfilled one leaves the digest and
 // length absent and fulfilled_at at the zero time (omitempty does
@@ -6441,7 +6444,12 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 	if requests == nil {
 		requests = []ledger.CAMT060ApplyResult{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": requests})
+	// LG-524: total is the filtered count — the length of the
+	// already-filtered, already-sorted list, taken before the
+	// pagination pass above — so ?limit=/?offset= never shrink
+	// it, and an empty registry (or a filter matching nothing)
+	// reports total 0 with requests still [].
+	writeJSON(w, http.StatusOK, map[string]any{"requests": requests, "total": len(filtered)})
 }
 
 // pageCAMT060Requests applies the LG-520 offset then the LG-518
