@@ -6254,6 +6254,24 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // (a record must match all of them) and with `?limit=`/`?offset=`
 // (filter first, then skip, then truncate: the window never
 // reorders or widens the list).
+// (LG-525) `?has_window=true|false` narrows the list to the
+// requests that did or did not ask for a reporting period — the
+// record's HasWindow flag (LG-510's parse: RptgPrd/FrToDt given
+// means true), not a re-derivation from from_date/to_date.
+// `true` keeps only the windowed requests, `false` only the bare
+// ones LG-523's report-window filter silently excludes. A
+// missing or empty `?has_window=` keeps the full list; anything
+// but the literal "true" or "false" is a 400 ("invalid
+// has_window: must be true or false", the ?limit=/?offset=
+// wording, case-sensitive like ?sort=). It composes with
+// `?status=`/`?account=`/`?from=`/`?to=`/`?report_from=`/
+// `?report_to=` (a record must match all of them) and with
+// `?limit=`/`?offset=` (filter first, then skip, then truncate).
+// With `?report_from=`/`?report_to=` it is mutually exclusive
+// for `false`: the report-window filter only ever matches
+// windowed requests, so `?has_window=false` plus any report
+// window is the empty set — 200 with an empty array and total 0,
+// stated plainly rather than silently widened to one side.
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6341,12 +6359,31 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "report_from must not be after report_to"})
 		return
 	}
+	// LG-525: ?has_window= is a literal boolean only — "true"
+	// or "false", case-sensitive like ?sort= — anything else
+	// is a 400 with the ?limit=/?offset= wording. A missing or
+	// empty value means no filter (hasWindowSet stays false).
+	hasWindowSet := false
+	hasWindow := false
+	if raw := r.URL.Query().Get("has_window"); raw != "" {
+		switch raw {
+		case "true":
+			hasWindowSet, hasWindow = true, true
+		case "false":
+			hasWindowSet, hasWindow = true, false
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid has_window: must be true or false"})
+			return
+		}
+	}
 	// Every filter composes before the single pagination pass
 	// below: status and account narrow first (the LG-516/LG-519
 	// branches), then the LG-521 received window narrows the
 	// result, then the LG-523 report window narrows it by the
-	// requested reporting period, then the LG-522 sort reverses
-	// the filtered list when desc is asked for, then
+	// requested reporting period, then the LG-525 window-presence
+	// flag narrows it to windowed or bare requests, then the
+	// LG-522 sort reverses the filtered list when desc is asked
+	// for, then
 	// pageCAMT060Requests skips and truncates once. The unfiltered branch takes the plain list here and
 	// pages it below — the same order
 	// ListCAMT060RequestsPaged uses, so the no-filter behaviour
@@ -6420,6 +6457,29 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		byReportWindow := s.ledgerFor(r).ListCAMT060RequestsByReportWindow(reportFrom, reportTo)
 		keep := make(map[string]struct{}, len(byReportWindow))
 		for _, rec := range byReportWindow {
+			keep[rec.MsgID] = struct{}{}
+		}
+		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))
+		for _, rec := range filtered {
+			if _, ok := keep[rec.MsgID]; ok {
+				narrowed = append(narrowed, rec)
+			}
+		}
+		filtered = narrowed
+	}
+	if hasWindowSet {
+		// LG-525: the window-presence filter lives in the
+		// ledger (via ListCAMT060RequestsByHasWindow), so the
+		// handler intersects the two filtered lists by MsgId —
+		// the registry key — the same way the report-window
+		// block above does, keeping the filtered list's receipt
+		// order. With has_window=false plus any report window
+		// the intersection is empty by construction: the
+		// report-window side never contains a windowless
+		// request.
+		byHasWindow := s.ledgerFor(r).ListCAMT060RequestsByHasWindow(hasWindow)
+		keep := make(map[string]struct{}, len(byHasWindow))
+		for _, rec := range byHasWindow {
 			keep[rec.MsgID] = struct{}{}
 		}
 		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))

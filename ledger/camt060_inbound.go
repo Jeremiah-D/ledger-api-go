@@ -575,6 +575,28 @@ func (l *Ledger) ListCAMT060RequestsByReportWindow(from, to time.Time) []CAMT060
 	return out
 }
 
+// ListCAMT060RequestsByHasWindow returns the registered
+// camt.060 requests that did (has=true) or did not (has=false)
+// ask for a reporting period (LG-525): the window-presence half
+// of the ListCAMT060Requests queue view, for an operator who
+// wants only the bare requests — the ones LG-523's report-window
+// filter silently excludes — or only the requests carrying a
+// period, without pulling the whole table and filtering
+// client-side on has_window. The test is the record's HasWindow
+// flag (LG-510's parse: RptgPrd/FrToDt given means true), never
+// a re-derivation from FromDate/ToDate here. The order is the
+// list's — ReceivedAt ascending, MsgId tiebreak.
+func (l *Ledger) ListCAMT060RequestsByHasWindow(has bool) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if rec.HasWindow == has {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 // ListCAMT060Requests returns every registered camt.060 request
 // (LG-513): the operator's queue view over the registry
 // ApplyCAMT060Request fills and FulfillCAMT060Request answers —

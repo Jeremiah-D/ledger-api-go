@@ -9674,6 +9674,21 @@ Semantics:
   composes with `?status=`/`?account=`/`?from=`/`?to=` (a
   record must match all of them) and with `?limit=`/`?offset=`
   (filter first, then skip, then truncate).
+  `?has_window=true|false` (LG-525) narrows the list by whether
+  the request asked for a reporting period at all — the
+  record's `has_window` flag (`RptgPrd`/`FrToDt` given means
+  true), not a re-derivation from `from_date`/`to_date`:
+  `true` keeps only the windowed requests, `false` only the bare
+  ones the report-window filter silently excludes. A missing or
+  empty `?has_window=` keeps the full list, and anything but the
+  literal `true` or `false` is `400` (case-sensitive, like
+  `?sort=`). It composes with `?status=`/`?account=`/`?from=`/
+  `?to=`/`?report_from=`/`?report_to=` (a record must match all
+  of them) and with `?limit=`/`?offset=` (filter first, then
+  skip, then truncate) — and with `?report_from=`/`?report_to=`
+  it is mutually exclusive for `false`, so that combination is
+  the empty set: `200` with an empty `requests` array and
+  `total: 0`.
   Read-only, no audit event.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
@@ -9738,6 +9753,7 @@ inbound: `ledger.ParseCAMT060` / `ledger.ApplyCAMT060Request` /
 `ledger.ListCAMT060RequestsPaged` /
 `ledger.ListCAMT060RequestsByReceivedWindow` /
 `ledger.ListCAMT060RequestsByReportWindow` /
+`ledger.ListCAMT060RequestsByHasWindow` /
 `ledger.CancelCAMT060Request`.
 
 ### camt.054 debit/credit notification export (Go: `ledger.ExportCAMT054`)
