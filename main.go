@@ -6272,6 +6272,21 @@ func (s *server) handleCAMT060Fulfill(w http.ResponseWriter, r *http.Request) {
 // windowed requests, so `?has_window=false` plus any report
 // window is the empty set — 200 with an empty array and total 0,
 // stated plainly rather than silently widened to one side.
+// (LG-527) `?request_id=<id>` narrows the list to the requests
+// carrying one RptgReq/Id — the customer's own request identity,
+// which an inbound document may set distinct from its GrpHdr
+// MsgId (see ledger.ListCAMT060RequestsByRequestID). The value is
+// TrimSpace'd, then compared exactly and case-sensitively — no
+// prefix or substring matching. The registry is keyed by MsgId
+// with no uniqueness constraint on RequestID, so one RequestID
+// can return several rows; this is a list filter, not the
+// MsgId single get (LG-514). An unknown RequestID answers 200
+// with an empty `requests` array and total 0, not 400 — a filter
+// value is not an enum — and a missing, empty, or
+// whitespace-only `?request_id=` keeps the full list. It
+// composes with every other filter (a record must match all of
+// them) and with `?limit=`/`?offset=` (filter first, then skip,
+// then truncate; total counts the filtered set, LG-524).
 // Read-only: no version bump, no journal rows,
 // no audit event, no body to read (a GET list handler takes no
 // MaxBytesReader, the handleCAMT060Export/handleListSARs
@@ -6376,13 +6391,18 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	// LG-527: ?request_id= is TrimSpace'd like the parser stored
+	// it; a missing, empty, or whitespace-only value means no
+	// filter (requestID stays "").
+	requestID := strings.TrimSpace(r.URL.Query().Get("request_id"))
 	// Every filter composes before the single pagination pass
 	// below: status and account narrow first (the LG-516/LG-519
 	// branches), then the LG-521 received window narrows the
 	// result, then the LG-523 report window narrows it by the
 	// requested reporting period, then the LG-525 window-presence
 	// flag narrows it to windowed or bare requests, then the
-	// LG-522 sort reverses the filtered list when desc is asked
+	// LG-527 customer RequestID narrows it to one RptgReq/Id, then
+	// the LG-522 sort reverses the filtered list when desc is asked
 	// for, then
 	// pageCAMT060Requests skips and truncates once. The unfiltered branch takes the plain list here and
 	// pages it below — the same order
@@ -6480,6 +6500,27 @@ func (s *server) handleListCAMT060Requests(w http.ResponseWriter, r *http.Reques
 		byHasWindow := s.ledgerFor(r).ListCAMT060RequestsByHasWindow(hasWindow)
 		keep := make(map[string]struct{}, len(byHasWindow))
 		for _, rec := range byHasWindow {
+			keep[rec.MsgID] = struct{}{}
+		}
+		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))
+		for _, rec := range filtered {
+			if _, ok := keep[rec.MsgID]; ok {
+				narrowed = append(narrowed, rec)
+			}
+		}
+		filtered = narrowed
+	}
+	if requestID != "" {
+		// LG-527: the RequestID filter lives in the ledger (via
+		// ListCAMT060RequestsByRequestID), so the handler
+		// intersects the two filtered lists by MsgId — the
+		// registry key — the same way the has_window block above
+		// does, keeping the filtered list's receipt order. One
+		// RequestID can keep several rows: the registry puts no
+		// uniqueness constraint on it.
+		byRequestID := s.ledgerFor(r).ListCAMT060RequestsByRequestID(requestID)
+		keep := make(map[string]struct{}, len(byRequestID))
+		for _, rec := range byRequestID {
 			keep[rec.MsgID] = struct{}{}
 		}
 		narrowed := make([]ledger.CAMT060ApplyResult, 0, len(filtered))

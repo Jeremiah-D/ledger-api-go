@@ -597,6 +597,35 @@ func (l *Ledger) ListCAMT060RequestsByHasWindow(has bool) []CAMT060ApplyResult {
 	return out
 }
 
+// ListCAMT060RequestsByRequestID returns the registered camt.060
+// requests carrying one RptgReq/Id (LG-527): the customer-identity
+// half of the ListCAMT060Requests queue view, for an operator
+// whose customer quotes only their own request identifier — which
+// an inbound document may set distinct from its GrpHdr MsgId
+// (LG-510 records it rather than assuming equality) — without
+// pulling the whole table and filtering client-side. The registry
+// is keyed by MsgId and puts no uniqueness constraint on
+// RequestID, so one RequestID can name several registered
+// requests and this is a list filter, never a single get (the
+// MsgId single get is GetCAMT060Request, LG-514). The comparison
+// is exact and case-sensitive — no prefix or substring matching,
+// the GetCAMT060Request convention — against the stored value,
+// which the parser already TrimSpace'd; callers trim the query
+// the same way. A RequestID no request carried answers an empty
+// slice, not an error — a filter value is not an enum (LG-516's
+// 400 is only for illegal enum values). The order is the list's —
+// ReceivedAt ascending, MsgId tiebreak.
+func (l *Ledger) ListCAMT060RequestsByRequestID(requestID string) []CAMT060ApplyResult {
+	all := l.ListCAMT060Requests()
+	out := make([]CAMT060ApplyResult, 0, len(all))
+	for _, rec := range all {
+		if rec.RequestID == requestID {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 // ListCAMT060Requests returns every registered camt.060 request
 // (LG-513): the operator's queue view over the registry
 // ApplyCAMT060Request fills and FulfillCAMT060Request answers —

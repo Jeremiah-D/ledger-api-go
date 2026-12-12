@@ -9689,6 +9689,21 @@ Semantics:
   it is mutually exclusive for `false`, so that combination is
   the empty set: `200` with an empty `requests` array and
   `total: 0`.
+  `?request_id=<id>` (LG-527) narrows the list to the requests
+  carrying one `RptgReq/Id` — the customer's own request
+  identity, which an inbound document may set distinct from its
+  `GrpHdr` MsgId, so a customer quoting only their own
+  identifier can be located server-side. The value is trimmed,
+  then compared exactly and case-sensitively (no prefix or
+  substring matching); the registry is keyed by MsgId with no
+  uniqueness constraint on the RequestID, so one `request_id`
+  can return several rows — a list filter, not the MsgId single
+  get (LG-514). An unknown `request_id` answers `200` with an
+  empty `requests` array and `total: 0`, not `400`, and a
+  missing, empty, or whitespace-only value keeps the full list.
+  It composes with every other filter (a record must match all
+  of them) and with `?limit=`/`?offset=` (filter first, then
+  skip, then truncate; `total` counts the filtered set).
   Read-only, no audit event.
 - **Single request** (LG-514) — `GET
   /exports/camt060/requests/{msg_id}` returns the one registered
