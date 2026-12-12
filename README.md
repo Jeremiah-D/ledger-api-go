@@ -11007,6 +11007,10 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   exists so the queue is visible without regenerating a day (which
   replays as `duplicate: true`) or probing the four-part key one
   report at a time, mirroring `GET /compliance/sar`.
+  `?status=generated|filed` narrows the list to one lifecycle state
+  (the pending-delivery queue or the delivered set), with `total`
+  counting the filtered rows; a missing or empty value lists
+  everything, and any other value is `400`.
 
 ### Suspicious-activity report drafts (SAR/STR)
 

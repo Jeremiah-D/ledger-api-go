@@ -16584,14 +16584,29 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 // regenerating a day (which replays as duplicates) or probing the
 // four-part key one report at a time. Read-only: no audit event, no
 // metrics, and an empty queue is [] with total 0, never null.
+// ?status=generated|filed (LG-528) narrows the list to one lifecycle
+// state — the pending-delivery queue or the delivered set — with
+// total counting the filtered rows; a missing or empty value lists
+// everything, and any other value is 400 invalid status.
 //
 //	curl -s localhost:8080/compliance/large-tx-reports
+//	curl -s 'localhost:8080/compliance/large-tx-reports?status=generated'
 func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	reports := s.ledgerFor(r).ListLargeTxReports()
+	var reports []ledger.LargeTxReport
+	if status := r.URL.Query().Get("status"); status != "" {
+		filtered, err := s.ledgerFor(r).ListLargeTxReportsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want generated or filed"})
+			return
+		}
+		reports = filtered
+	} else {
+		reports = s.ledgerFor(r).ListLargeTxReports()
+	}
 	if reports == nil {
 		reports = []ledger.LargeTxReport{}
 	}

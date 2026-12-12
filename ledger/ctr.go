@@ -57,6 +57,11 @@ var (
 	// ErrLargeTxAlreadyFiled is returned by FileLargeTxReport on an
 	// already-filed report: filed reports are immutable. 409-class.
 	ErrLargeTxAlreadyFiled = errors.New("ledger: large-transaction report already filed")
+	// ErrInvalidLargeTxReportStatus is returned by
+	// ListLargeTxReportsByStatus when the status filter names
+	// neither lifecycle state: only "generated" and "filed" are
+	// accepted. The HTTP layer maps it to 400.
+	ErrInvalidLargeTxReportStatus = errors.New("ledger: invalid large-transaction report status")
 )
 
 // LargeTxDirection is the flow side a report covers.
@@ -637,6 +642,32 @@ func (l *Ledger) ListLargeTxReports() []LargeTxReport {
 		return out[i].Direction < out[j].Direction
 	})
 	return out
+}
+
+// ListLargeTxReportsByStatus returns the stored large-transaction
+// reports in one lifecycle state (LG-528): the filtered half of the
+// ListLargeTxReports queue view, for a compliance officer who wants
+// only what still awaits delivery ("generated") or only what was
+// already delivered ("filed"). Copies, deep-copy semantics, and the
+// (day, account, currency, direction) order are ListLargeTxReports'
+// — this only adds the status predicate. An unknown status string
+// is ErrInvalidLargeTxReportStatus (400-class at the HTTP layer);
+// the empty string is not a status — callers wanting the full list
+// use ListLargeTxReports.
+func (l *Ledger) ListLargeTxReportsByStatus(status string) ([]LargeTxReport, error) {
+	switch LargeTxReportStatus(status) {
+	case LargeTxGenerated, LargeTxFiled:
+	default:
+		return nil, fmt.Errorf("%w: %q (want generated or filed)", ErrInvalidLargeTxReportStatus, status)
+	}
+	all := l.ListLargeTxReports()
+	out := make([]LargeTxReport, 0, len(all))
+	for _, rep := range all {
+		if rep.Status == LargeTxReportStatus(status) {
+			out = append(out, rep)
+		}
+	}
+	return out, nil
 }
 
 // largeTxReportsForDayLocked returns the stored reports for one UTC day,
