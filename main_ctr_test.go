@@ -114,9 +114,15 @@ func TestHandleLargeTxReportsMethodNotAllowed(t *testing.T) {
 	l := ledger.New()
 	ts := httptest.NewServer(newRouter(l))
 	defer ts.Close()
-	resp, err := http.Get(ts.URL + "/compliance/large-tx-reports")
+	// GET lists the stored reports (LG-526) and POST generates them;
+	// any other method is a 405.
+	req, err := http.NewRequest(http.MethodDelete, ts.URL+"/compliance/large-tx-reports", nil)
 	if err != nil {
-		t.Fatalf("GET: %v", err)
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("DELETE: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {

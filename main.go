@@ -16536,6 +16536,30 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleListLargeTxReports implements GET /compliance/large-tx-reports:
+// the stored large-transaction reports as a {"reports": [...],
+// "total": N} envelope, sorted by (day, account, currency, direction),
+// so a compliance officer can see the pending-delivery queue without
+// regenerating a day (which replays as duplicates) or probing the
+// four-part key one report at a time. Read-only: no audit event, no
+// metrics, and an empty queue is [] with total 0, never null.
+//
+//	curl -s localhost:8080/compliance/large-tx-reports
+func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	reports := s.ledgerFor(r).ListLargeTxReports()
+	if reports == nil {
+		reports = []ledger.LargeTxReport{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reports": reports,
+		"total":   len(reports),
+	})
+}
+
 // largeTxFileRequest is the body of POST
 // /compliance/large-tx-reports/file: the four-part key of the generated
 // report to file.
@@ -17339,6 +17363,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /reconcile", s.handleReconcile)
 	mux.HandleFunc("POST /reconcile/export", s.handleReconcileExport)
 	mux.HandleFunc("POST /compliance/large-tx-reports", s.handleLargeTxReports)
+	mux.HandleFunc("GET /compliance/large-tx-reports", s.handleListLargeTxReports)
 	mux.HandleFunc("POST /compliance/large-tx-reports/file", s.handleFileLargeTxReport)
 	mux.HandleFunc("POST /compliance/sar/draft", s.handleDraftSAR)
 	mux.HandleFunc("POST /compliance/sar/{id}/file", s.handleFileSAR)

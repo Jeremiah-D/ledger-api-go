@@ -10982,6 +10982,16 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   lifecycle seal, not a submission format — like `POST
   /compliance/sar/{id}/file` for suspicious-activity reports, which it
   mirrors; the two filings are orthogonal.
+- `GET /compliance/large-tx-reports` lists every stored report — the
+  pending-delivery queue — as a `{"reports": [...], "total": N}`
+  envelope sorted by (day, account, currency, direction), each row
+  carrying its `status` (`generated`/`filed`), `filed_at`, and
+  `content_hash` once filed. An empty queue is `[]` with `total: 0`,
+  never `null`. The list is read-only (no audit event, no metrics) and
+  never resurrects reports the retention sweep already pruned; it
+  exists so the queue is visible without regenerating a day (which
+  replays as `duplicate: true`) or probing the four-part key one
+  report at a time, mirroring `GET /compliance/sar`.
 
 ### Suspicious-activity report drafts (SAR/STR)
 

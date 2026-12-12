@@ -606,6 +606,39 @@ func (l *Ledger) GetLargeTxReport(account AccountID, day, currency string, direc
 	return rep, ok
 }
 
+// ListLargeTxReports returns copies of every stored large-transaction
+// report — the compliance officer's pending-delivery queue — sorted by
+// (day, account, currency, direction). Copies are deep where it matters:
+// FiledAt is re-pointed at a fresh time, so callers can never mutate the
+// stored original through a listed report. Duplicate carries the stored
+// value (false: it only marks a replayed generation response). Reports
+// already pruned by maybePruneLargeTxReportsLocked are not resurrected.
+func (l *Ledger) ListLargeTxReports() []LargeTxReport {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]LargeTxReport, 0, len(l.largeTxReports))
+	for _, rep := range l.largeTxReports {
+		if rep.FiledAt != nil {
+			filedAt := *rep.FiledAt
+			rep.FiledAt = &filedAt
+		}
+		out = append(out, rep)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		if out[i].Account != out[j].Account {
+			return out[i].Account < out[j].Account
+		}
+		if out[i].Currency != out[j].Currency {
+			return out[i].Currency < out[j].Currency
+		}
+		return out[i].Direction < out[j].Direction
+	})
+	return out
+}
+
 // largeTxReportsForDayLocked returns the stored reports for one UTC day,
 // sorted by (account, currency, direction), for the reconciliation
 // report. Callers must hold l.mu; the read lock suffices.
