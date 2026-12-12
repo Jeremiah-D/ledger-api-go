@@ -5276,14 +5276,40 @@ func (s *server) handleSetECLDaysPastDue(w http.ResponseWriter, r *http.Request)
 }
 
 // handleListECLExposures implements GET /ecl/exposures: lists every
-// tracked ECL exposure row, sorted by (account, currency) (see
-// ledger.ECLExposures).
+// tracked ECL exposure row, sorted by (account, currency), as a bare
+// JSON array (see ledger.ECLExposures). ?stage=1|2|3 (LG-530) narrows
+// the list to one IFRS 9 stage — the provisioning review's first
+// grouping dimension; a missing or empty value lists everything, and
+// any other value (non-integer or outside 1..3) is 400 invalid stage.
+// Read-only: no audit event, no metrics, and an empty result is [],
+// never null.
+//
+//	curl -s localhost:8080/ecl/exposures
+//	curl -s 'localhost:8080/ecl/exposures?stage=3'
 func (s *server) handleListECLExposures(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ledgerFor(r).ECLExposures())
+	var rows []ledger.ECLExposure
+	switch stage := r.URL.Query().Get("stage"); stage {
+	case "":
+		rows = s.ledgerFor(r).ECLExposures()
+	case "1", "2", "3":
+		filtered, err := s.ledgerFor(r).ECLExposuresByStage(int(stage[0] - '0'))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
+			return
+		}
+		rows = filtered
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
+		return
+	}
+	if rows == nil {
+		rows = []ledger.ECLExposure{}
+	}
+	writeJSON(w, http.StatusOK, rows)
 }
 
 // handleBookECLProvision implements POST /ecl/provisions: books one

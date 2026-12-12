@@ -95,6 +95,9 @@ var (
 	// inverted stage boundary, or a provision rate outside 0..10000
 	// basis points. The detail rides in the wrapped message.
 	ErrInvalidECLStageConfig = errors.New("ledger: invalid ECL stage config")
+	// ErrInvalidECLStage is returned by ECLExposuresByStage when the
+	// stage is outside the IFRS 9 range 1..3.
+	ErrInvalidECLStage = errors.New("ledger: invalid ECL stage")
 )
 
 // Validate reports whether the staging configuration is structurally
@@ -490,6 +493,28 @@ func (l *Ledger) ECLExposures() []ECLExposure {
 		return out[i].Currency < out[j].Currency
 	})
 	return out
+}
+
+// ECLExposuresByStage lists the tracked exposure rows in one IFRS 9
+// stage (LG-530): the filtered half of the ECLExposures view, for a
+// provisioning review that groups by stage — Stage 3 credit-impaired
+// first, then Stage 2 — without pulling the whole registry to filter
+// client-side. Row shape and (account, currency) order are
+// ECLExposures' — this only adds the stage predicate. A stage outside
+// 1..3 is ErrInvalidECLStage (400-class at the HTTP layer); callers
+// wanting the full list use ECLExposures. The result is never nil.
+func (l *Ledger) ECLExposuresByStage(stage int) ([]ECLExposure, error) {
+	if stage < 1 || stage > 3 {
+		return nil, fmt.Errorf("%w: %d (want 1, 2, or 3)", ErrInvalidECLStage, stage)
+	}
+	all := l.ECLExposures()
+	out := make([]ECLExposure, 0, len(all))
+	for _, row := range all {
+		if row.Stage == stage {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // BookECLProvision books one day's expected credit loss provision for

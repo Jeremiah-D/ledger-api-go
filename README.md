@@ -5224,7 +5224,10 @@ run is idempotent, replays return the original row with `200`. Both
 booking accounts are fail-closed (`LEDGER_ECL_EXPENSE`,
 `LEDGER_ECL_ALLOWANCE`; `500` unconfigured), dust provisions book
 nothing (`400`), and stage changes emit `ecl_stage_migration` audit
-events. `GET /ecl/exposures` lists the tracked exposures; the
+events. `GET /ecl/exposures` lists the tracked exposures as a bare
+array; `?stage=1|2|3` narrows it to one IFRS 9 stage for provisioning
+review (missing/empty lists everything, any other value is `400`
+invalid stage, no match is `[]`); the
 reconcile report discloses every exposure's stage/exposure/provisioned
 figures plus the per-currency provision-coverage ratio
 (`provisioned/exposure`).
