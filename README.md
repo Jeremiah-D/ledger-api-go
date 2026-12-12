@@ -11051,7 +11051,13 @@ curl -s -X POST localhost:8080/compliance/sar/draft \
   carrying that hash, sealing the filing into the audit log's hash
   chain (tamper-evident, verifiable with the audit-chain verifier).
 - `GET /compliance/sar/{id}` fetches one report; `GET /compliance/sar`
-  lists all reports, oldest first.
+  lists all reports, oldest first, as a `{"reports": [...],
+  "total": N}` envelope. `?status=draft|filed` narrows the list to one
+  lifecycle state (the pending-delivery draft queue or the filed set),
+  with `total` counting the filtered rows so it reconciles against the
+  draft/filed stats; a missing or empty value lists everything, any
+  other value is `400`, and an empty result is `[]` with `total: 0`,
+  never `null`. The list is read-only (no audit event, no metrics).
 - The subject block carries the account's KYC status and risk tier when
   a KYC profile is on file (`kyc.go`); the reporting entity (goAML
   filing institution) is configured with `LEDGER_SAR_REPORTING_ENTITY`.

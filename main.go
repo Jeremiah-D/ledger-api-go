@@ -16802,17 +16802,40 @@ func (s *server) handleGetSAR(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListSARs implements GET /compliance/sar: list all reports,
-// oldest first.
+// oldest first, as a {"reports": [...], "total": N} envelope so the
+// count reconciles against SARStats without counting rows client-side.
+// ?status=draft|filed (LG-529) narrows the list to one lifecycle
+// state — the pending-delivery draft queue or the filed set — with
+// total counting the filtered rows; a missing or empty value lists
+// everything, and any other value is 400 invalid status. Read-only:
+// no audit event, no metrics, and an empty result is [] with total 0,
+// never null.
+//
+//	curl -s localhost:8080/compliance/sar
+//	curl -s 'localhost:8080/compliance/sar?status=draft'
 func (s *server) handleListSARs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	reports := s.ledgerFor(r).ListSARs()
+	var reports []*ledger.SARReport
+	if status := r.URL.Query().Get("status"); status != "" {
+		filtered, err := s.ledgerFor(r).ListSARsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft or filed"})
+			return
+		}
+		reports = filtered
+	} else {
+		reports = s.ledgerFor(r).ListSARs()
+	}
 	if reports == nil {
 		reports = []*ledger.SARReport{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reports": reports,
+		"total":   len(reports),
+	})
 }
 
 // parseSettlementExpected parses one ?expected= query value of

@@ -91,6 +91,10 @@ var (
 	// ErrEmptySARSubject is returned by DraftSAR for an empty subject
 	// account. 400-class.
 	ErrEmptySARSubject = errors.New("ledger: SAR subject account must not be empty")
+	// ErrInvalidSARStatus is returned by ListSARsByStatus when the
+	// status filter names neither lifecycle state: only "draft" and
+	// "filed" are accepted. The HTTP layer maps it to 400.
+	ErrInvalidSARStatus = errors.New("ledger: invalid suspicious activity report status")
 )
 
 // MaxSARWindow caps the drafting window at 31 days: the detectors walk
@@ -756,6 +760,30 @@ func (l *Ledger) ListSARs() []*SARReport {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// ListSARsByStatus returns the stored reports in one lifecycle state
+// (LG-529): the filtered half of the ListSARs view, for a compliance
+// officer who wants only the pending-delivery draft queue or only
+// what was already filed. Copies (cloneSAR deep copies) and the
+// oldest-first ID order are ListSARs' — this only adds the status
+// predicate. An unknown status string is ErrInvalidSARStatus
+// (400-class at the HTTP layer); the empty string is not a status —
+// callers wanting the full list use ListSARs.
+func (l *Ledger) ListSARsByStatus(status string) ([]*SARReport, error) {
+	switch SARStatus(status) {
+	case SARDraft, SARFiled:
+	default:
+		return nil, fmt.Errorf("%w: %q (want draft or filed)", ErrInvalidSARStatus, status)
+	}
+	all := l.ListSARs()
+	out := make([]*SARReport, 0, len(all))
+	for _, rep := range all {
+		if rep.Status == SARStatus(status) {
+			out = append(out, rep)
+		}
+	}
+	return out, nil
 }
 
 // SARStats returns the draft/filed counts for observability.
