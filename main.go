@@ -16660,10 +16660,17 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 // composes with ?status= as an intersection by the four-part
 // (day, account, currency, direction) key, total counting the
 // intersection.
+// ?currency= (LG-535) narrows to one currency across accounts,
+// days, and both directions (exact, case-sensitive, no currency
+// normalization, TrimSpace'd; missing, empty, or whitespace-only
+// means no filter, an unknown currency is [] with total 0, never
+// 400) and composes with ?status=/?account= as the same four-part
+// key intersection, total counting the intersection.
 //
 //	curl -s localhost:8080/compliance/large-tx-reports
 //	curl -s 'localhost:8080/compliance/large-tx-reports?status=generated'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?account=A&status=filed'
+//	curl -s 'localhost:8080/compliance/large-tx-reports?currency=USD'
 func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -16671,43 +16678,49 @@ func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request
 	}
 	status := r.URL.Query().Get("status")
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	var reports []ledger.LargeTxReport
-	switch {
-	case status == "" && account == "":
-		reports = s.ledgerFor(r).ListLargeTxReports()
-	case account == "":
-		filtered, err := s.ledgerFor(r).ListLargeTxReportsByStatus(status)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want generated or filed"})
-			return
-		}
-		reports = filtered
-	case status == "":
-		reports = s.ledgerFor(r).ListLargeTxReportsByAccount(account)
-	default:
-		// Both filters: intersect by the four-part key, keeping
-		// the status list's (day, account, currency, direction)
-		// order (the SAR status/account composition precedent).
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	// Each present filter contributes one four-part-ordered list;
+	// the answer is their intersection by the four-part (day,
+	// account, currency, direction) key, in the first list's order
+	// (the SAR status/account/reason composition precedent,
+	// generalized to the currency filter).
+	var lists [][]ledger.LargeTxReport
+	if status != "" {
 		byStatus, err := s.ledgerFor(r).ListLargeTxReportsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want generated or filed"})
 			return
 		}
+		lists = append(lists, byStatus)
+	}
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).ListLargeTxReportsByAccount(account))
+	}
+	if currency != "" {
+		lists = append(lists, s.ledgerFor(r).ListLargeTxReportsByCurrency(currency))
+	}
+	var reports []ledger.LargeTxReport
+	if len(lists) == 0 {
+		reports = s.ledgerFor(r).ListLargeTxReports()
+	} else {
 		type reportKey struct {
 			day, currency string
 			account       ledger.AccountID
 			direction     ledger.LargeTxDirection
 		}
-		byAccount := s.ledgerFor(r).ListLargeTxReportsByAccount(account)
-		keep := make(map[reportKey]struct{}, len(byAccount))
-		for _, rep := range byAccount {
-			keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}] = struct{}{}
-		}
-		reports = make([]ledger.LargeTxReport, 0, len(byStatus))
-		for _, rep := range byStatus {
-			if _, ok := keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}]; ok {
-				reports = append(reports, rep)
+		reports = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[reportKey]struct{}, len(other))
+			for _, rep := range other {
+				keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}] = struct{}{}
 			}
+			next := make([]ledger.LargeTxReport, 0, len(reports))
+			for _, rep := range reports {
+				if _, ok := keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}]; ok {
+					next = append(next, rep)
+				}
+			}
+			reports = next
 		}
 	}
 	if reports == nil {

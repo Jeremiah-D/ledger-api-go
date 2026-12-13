@@ -693,6 +693,30 @@ func (l *Ledger) ListLargeTxReportsByAccount(account string) []LargeTxReport {
 	return out
 }
 
+// ListLargeTxReportsByCurrency returns the stored large-transaction
+// reports in exactly currency (LG-535): the per-currency half of
+// the ListLargeTxReports queue view, for a compliance officer
+// pulling one currency's reports across accounts, days, and both
+// flow directions — the per-currency regulator queue — without
+// paging the full table client-side. The match is an exact,
+// case-sensitive comparison against the report's Currency, with no
+// currency normalization: stored currencies are already canonical,
+// so a lowercase or otherwise non-canonical query simply matches
+// nothing. Copies (FiledAt deep copy), pruned-rows-stay-pruned, and
+// the (day, account, currency, direction) order are
+// ListLargeTxReports' — this only adds the currency predicate. An
+// unknown currency is an empty, non-nil slice, never an error.
+func (l *Ledger) ListLargeTxReportsByCurrency(currency string) []LargeTxReport {
+	all := l.ListLargeTxReports()
+	out := make([]LargeTxReport, 0, len(all))
+	for _, rep := range all {
+		if rep.Currency == currency {
+			out = append(out, rep)
+		}
+	}
+	return out
+}
+
 // largeTxReportsForDayLocked returns the stored reports for one UTC day,
 // sorted by (account, currency, direction), for the reconciliation
 // report. Callers must hold l.mu; the read lock suffices.

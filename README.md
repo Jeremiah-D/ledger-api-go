@@ -11024,7 +11024,14 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   and an unknown account is `[]` with `total: 0`, never `400`) and
   composes with `?status=` as an intersection, `total` counting the
   intersection — the per-account back-trace a regulator inquiry
-  asks for.
+  asks for. `?currency=` narrows to one currency across accounts,
+  days, and both flow directions (exact, case-sensitive, no
+  currency normalization; surrounding whitespace is trimmed, a
+  missing/empty/whitespace-only value lists everything, and an
+  unknown currency is `[]` with `total: 0`, never `400`) and
+  composes with `?status=`/`?account=` as the same intersection,
+  `total` counting the intersection — the per-currency queue a
+  regulator filing run pulls.
 
 ### Suspicious-activity report drafts (SAR/STR)
 
