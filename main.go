@@ -16614,24 +16614,62 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 // state — the pending-delivery queue or the delivered set — with
 // total counting the filtered rows; a missing or empty value lists
 // everything, and any other value is 400 invalid status.
+// ?account= (LG-532) narrows to one reported account across days,
+// currencies, and both directions (exact, case-sensitive internal
+// AccountID, TrimSpace'd; missing, empty, or whitespace-only means
+// no filter, an unknown account is [] with total 0, never 400) and
+// composes with ?status= as an intersection by the four-part
+// (day, account, currency, direction) key, total counting the
+// intersection.
 //
 //	curl -s localhost:8080/compliance/large-tx-reports
 //	curl -s 'localhost:8080/compliance/large-tx-reports?status=generated'
+//	curl -s 'localhost:8080/compliance/large-tx-reports?account=A&status=filed'
 func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	status := r.URL.Query().Get("status")
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
 	var reports []ledger.LargeTxReport
-	if status := r.URL.Query().Get("status"); status != "" {
+	switch {
+	case status == "" && account == "":
+		reports = s.ledgerFor(r).ListLargeTxReports()
+	case account == "":
 		filtered, err := s.ledgerFor(r).ListLargeTxReportsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want generated or filed"})
 			return
 		}
 		reports = filtered
-	} else {
-		reports = s.ledgerFor(r).ListLargeTxReports()
+	case status == "":
+		reports = s.ledgerFor(r).ListLargeTxReportsByAccount(account)
+	default:
+		// Both filters: intersect by the four-part key, keeping
+		// the status list's (day, account, currency, direction)
+		// order (the SAR status/account composition precedent).
+		byStatus, err := s.ledgerFor(r).ListLargeTxReportsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want generated or filed"})
+			return
+		}
+		type reportKey struct {
+			day, currency string
+			account       ledger.AccountID
+			direction     ledger.LargeTxDirection
+		}
+		byAccount := s.ledgerFor(r).ListLargeTxReportsByAccount(account)
+		keep := make(map[reportKey]struct{}, len(byAccount))
+		for _, rep := range byAccount {
+			keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}] = struct{}{}
+		}
+		reports = make([]ledger.LargeTxReport, 0, len(byStatus))
+		for _, rep := range byStatus {
+			if _, ok := keep[reportKey{rep.Day, rep.Currency, rep.Account, rep.Direction}]; ok {
+				reports = append(reports, rep)
+			}
+		}
 	}
 	if reports == nil {
 		reports = []ledger.LargeTxReport{}

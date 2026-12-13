@@ -11013,7 +11013,14 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   `?status=generated|filed` narrows the list to one lifecycle state
   (the pending-delivery queue or the delivered set), with `total`
   counting the filtered rows; a missing or empty value lists
-  everything, and any other value is `400`.
+  everything, and any other value is `400`. `?account=` narrows to
+  one reported account across days, currencies, and both flow
+  directions (exact, case-sensitive; surrounding whitespace is
+  trimmed, a missing/empty/whitespace-only value lists everything,
+  and an unknown account is `[]` with `total: 0`, never `400`) and
+  composes with `?status=` as an intersection, `total` counting the
+  intersection — the per-account back-trace a regulator inquiry
+  asks for.
 
 ### Suspicious-activity report drafts (SAR/STR)
 
