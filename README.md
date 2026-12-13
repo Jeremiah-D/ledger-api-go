@@ -11075,7 +11075,12 @@ curl -s -X POST localhost:8080/compliance/sar/draft \
   (exact, case-sensitive; empty or whitespace-only lists everything,
   an unknown account is `[]` with `total: 0`) and composes with
   `?status=` as an intersection, `total` counting the intersection.
-  The list is read-only (no audit event, no metrics).
+  `?reason=` narrows to reports carrying one GoAML reason code
+  (exact, case-sensitive; empty or whitespace-only lists everything,
+  an unknown code is `400`, a valid code no report carries is `[]`
+  with `total: 0`) and composes with `?status=`/`?account=` as the
+  same intersection. The list is read-only (no audit event, no
+  metrics).
 - The subject block carries the account's KYC status and risk tier when
   a KYC profile is on file (`kyc.go`); the reporting entity (goAML
   filing institution) is configured with `LEDGER_SAR_REPORTING_ENTITY`.

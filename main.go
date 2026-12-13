@@ -16916,12 +16916,18 @@ func (s *server) handleGetSAR(w http.ResponseWriter, r *http.Request) {
 // or whitespace-only means no filter, an unknown account is []
 // with total 0, never 400) and composes with ?status= as an
 // intersection by report ID, total counting the intersection.
+// ?reason= (LG-534) narrows to reports carrying one GoAML reason
+// code (exact, case-sensitive, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter, an unknown code is 400 invalid
+// reason, a valid code no report carries is [] with total 0) and
+// composes with ?status=/?account= as the same ID intersection.
 // Read-only: no audit event, no metrics, and an empty result is []
 // with total 0, never null.
 //
 //	curl -s localhost:8080/compliance/sar
 //	curl -s 'localhost:8080/compliance/sar?status=draft'
 //	curl -s 'localhost:8080/compliance/sar?account=acct-1&status=filed'
+//	curl -s 'localhost:8080/compliance/sar?reason=STRUCTURING'
 func (s *server) handleListSARs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -16929,38 +16935,48 @@ func (s *server) handleListSARs(w http.ResponseWriter, r *http.Request) {
 	}
 	status := r.URL.Query().Get("status")
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	var reports []*ledger.SARReport
-	switch {
-	case status == "" && account == "":
-		reports = s.ledgerFor(r).ListSARs()
-	case account == "":
-		filtered, err := s.ledgerFor(r).ListSARsByStatus(status)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft or filed"})
-			return
-		}
-		reports = filtered
-	case status == "":
-		reports = s.ledgerFor(r).ListSARsByAccount(account)
-	default:
-		// Both filters: intersect by report ID, keeping the
-		// status list's oldest-first order (the camt.060
-		// status/account composition precedent).
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	// Each present filter contributes one oldest-first list; the
+	// answer is their intersection by report ID, in the first
+	// list's order (the camt.060 status/account composition
+	// precedent, generalized to the reason filter).
+	var lists [][]*ledger.SARReport
+	if status != "" {
 		byStatus, err := s.ledgerFor(r).ListSARsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft or filed"})
 			return
 		}
-		byAccount := s.ledgerFor(r).ListSARsByAccount(account)
-		keep := make(map[string]struct{}, len(byAccount))
-		for _, rep := range byAccount {
-			keep[rep.ID] = struct{}{}
+		lists = append(lists, byStatus)
+	}
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).ListSARsByAccount(account))
+	}
+	if reason != "" {
+		byReason, err := s.ledgerFor(r).ListSARsByReason(reason)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid reason: want a GoAML reason code"})
+			return
 		}
-		reports = make([]*ledger.SARReport, 0, len(byStatus))
-		for _, rep := range byStatus {
-			if _, ok := keep[rep.ID]; ok {
-				reports = append(reports, rep)
+		lists = append(lists, byReason)
+	}
+	var reports []*ledger.SARReport
+	if len(lists) == 0 {
+		reports = s.ledgerFor(r).ListSARs()
+	} else {
+		reports = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, rep := range other {
+				keep[rep.ID] = struct{}{}
 			}
+			next := make([]*ledger.SARReport, 0, len(reports))
+			for _, rep := range reports {
+				if _, ok := keep[rep.ID]; ok {
+					next = append(next, rep)
+				}
+			}
+			reports = next
 		}
 	}
 	if reports == nil {

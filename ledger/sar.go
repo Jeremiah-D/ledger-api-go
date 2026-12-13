@@ -95,6 +95,10 @@ var (
 	// status filter names neither lifecycle state: only "draft" and
 	// "filed" are accepted. The HTTP layer maps it to 400.
 	ErrInvalidSARStatus = errors.New("ledger: invalid suspicious activity report status")
+	// ErrInvalidSARReason is returned by ListSARsByReason when the
+	// reason filter names no code in the fixed GoAML vocabulary.
+	// The HTTP layer maps it to 400.
+	ErrInvalidSARReason = errors.New("ledger: invalid suspicious activity report reason code")
 )
 
 // MaxSARWindow caps the drafting window at 31 days: the detectors walk
@@ -804,6 +808,41 @@ func (l *Ledger) ListSARsByAccount(account string) []*SARReport {
 		}
 	}
 	return out
+}
+
+// ListSARsByReason returns the stored reports carrying reason in
+// their ReasonCodes (LG-534): the per-reason-code half of the
+// ListSARs view, for a compliance officer pulling one GoAML reason
+// queue (structuring, denylist match, ...) without paging the full
+// table client-side. A report with several codes appears under each
+// of them. Copies (cloneSAR deep copies) and the oldest-first ID
+// order are ListSARs' — this only adds the containment predicate. A
+// reason outside the fixed vocabulary is ErrInvalidSARReason
+// (400-class at the HTTP layer); a valid code no report carries is
+// an empty, non-nil slice.
+func (l *Ledger) ListSARsByReason(reason string) ([]*SARReport, error) {
+	code := SARReasonCode(reason)
+	known := false
+	for _, c := range sarReasonOrder {
+		if c == code {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidSARReason, reason)
+	}
+	all := l.ListSARs()
+	out := make([]*SARReport, 0, len(all))
+	for _, rep := range all {
+		for _, c := range rep.ReasonCodes {
+			if c == code {
+				out = append(out, rep)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // SARStats returns the draft/filed counts for observability.
