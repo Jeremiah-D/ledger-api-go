@@ -786,6 +786,26 @@ func (l *Ledger) ListSARsByStatus(status string) ([]*SARReport, error) {
 	return out, nil
 }
 
+// ListSARsByAccount returns the stored reports whose subject is
+// exactly account (LG-531): the per-subject half of the ListSARs
+// view, for a compliance officer pulling every report on one
+// subject without paging the full table client-side. The match is
+// an exact, case-sensitive comparison against Subject.Account —
+// an internal AccountID, so no IBAN normalization applies. Copies
+// (cloneSAR deep copies) and the oldest-first ID order are
+// ListSARs' — this only adds the subject predicate. An unknown
+// account is an empty, non-nil slice, never an error.
+func (l *Ledger) ListSARsByAccount(account string) []*SARReport {
+	all := l.ListSARs()
+	out := make([]*SARReport, 0, len(all))
+	for _, rep := range all {
+		if string(rep.Subject.Account) == account {
+			out = append(out, rep)
+		}
+	}
+	return out
+}
+
 // SARStats returns the draft/filed counts for observability.
 func (l *Ledger) SARStats() (drafts, filed int) {
 	l.mu.RLock()

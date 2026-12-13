@@ -11060,7 +11060,11 @@ curl -s -X POST localhost:8080/compliance/sar/draft \
   with `total` counting the filtered rows so it reconciles against the
   draft/filed stats; a missing or empty value lists everything, any
   other value is `400`, and an empty result is `[]` with `total: 0`,
-  never `null`. The list is read-only (no audit event, no metrics).
+  never `null`. `?account=` narrows the list to one subject account
+  (exact, case-sensitive; empty or whitespace-only lists everything,
+  an unknown account is `[]` with `total: 0`) and composes with
+  `?status=` as an intersection, `total` counting the intersection.
+  The list is read-only (no audit event, no metrics).
 - The subject block carries the account's KYC status and risk tier when
   a KYC profile is on file (`kyc.go`); the reporting entity (goAML
   filing institution) is configured with `LEDGER_SAR_REPORTING_ENTITY`.

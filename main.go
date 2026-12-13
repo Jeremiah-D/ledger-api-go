@@ -16833,27 +16833,58 @@ func (s *server) handleGetSAR(w http.ResponseWriter, r *http.Request) {
 // ?status=draft|filed (LG-529) narrows the list to one lifecycle
 // state — the pending-delivery draft queue or the filed set — with
 // total counting the filtered rows; a missing or empty value lists
-// everything, and any other value is 400 invalid status. Read-only:
-// no audit event, no metrics, and an empty result is [] with total 0,
-// never null.
+// everything, and any other value is 400 invalid status.
+// ?account= (LG-531) narrows to one subject account (exact,
+// case-sensitive internal AccountID, TrimSpace'd; missing, empty,
+// or whitespace-only means no filter, an unknown account is []
+// with total 0, never 400) and composes with ?status= as an
+// intersection by report ID, total counting the intersection.
+// Read-only: no audit event, no metrics, and an empty result is []
+// with total 0, never null.
 //
 //	curl -s localhost:8080/compliance/sar
 //	curl -s 'localhost:8080/compliance/sar?status=draft'
+//	curl -s 'localhost:8080/compliance/sar?account=acct-1&status=filed'
 func (s *server) handleListSARs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	status := r.URL.Query().Get("status")
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
 	var reports []*ledger.SARReport
-	if status := r.URL.Query().Get("status"); status != "" {
+	switch {
+	case status == "" && account == "":
+		reports = s.ledgerFor(r).ListSARs()
+	case account == "":
 		filtered, err := s.ledgerFor(r).ListSARsByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft or filed"})
 			return
 		}
 		reports = filtered
-	} else {
-		reports = s.ledgerFor(r).ListSARs()
+	case status == "":
+		reports = s.ledgerFor(r).ListSARsByAccount(account)
+	default:
+		// Both filters: intersect by report ID, keeping the
+		// status list's oldest-first order (the camt.060
+		// status/account composition precedent).
+		byStatus, err := s.ledgerFor(r).ListSARsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft or filed"})
+			return
+		}
+		byAccount := s.ledgerFor(r).ListSARsByAccount(account)
+		keep := make(map[string]struct{}, len(byAccount))
+		for _, rep := range byAccount {
+			keep[rep.ID] = struct{}{}
+		}
+		reports = make([]*ledger.SARReport, 0, len(byStatus))
+		for _, rep := range byStatus {
+			if _, ok := keep[rep.ID]; ok {
+				reports = append(reports, rep)
+			}
+		}
 	}
 	if reports == nil {
 		reports = []*ledger.SARReport{}
