@@ -5281,30 +5281,69 @@ func (s *server) handleSetECLDaysPastDue(w http.ResponseWriter, r *http.Request)
 // the list to one IFRS 9 stage — the provisioning review's first
 // grouping dimension; a missing or empty value lists everything, and
 // any other value (non-integer or outside 1..3) is 400 invalid stage.
-// Read-only: no audit event, no metrics, and an empty result is [],
-// never null.
+// ?account= (LG-533) narrows to one obligor across every currency
+// (exact, case-sensitive internal AccountID, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter, an unknown account is
+// [], never 400) and composes with ?stage= as an intersection by
+// the (account, currency) key. The envelope stays a bare array — no
+// total. Read-only: no audit event, no metrics, and an empty result
+// is [], never null.
 //
 //	curl -s localhost:8080/ecl/exposures
 //	curl -s 'localhost:8080/ecl/exposures?stage=3'
+//	curl -s 'localhost:8080/ecl/exposures?account=borrower&stage=2'
 func (s *server) handleListECLExposures(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	stage := r.URL.Query().Get("stage")
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
 	var rows []ledger.ECLExposure
-	switch stage := r.URL.Query().Get("stage"); stage {
-	case "":
+	switch {
+	case stage == "" && account == "":
 		rows = s.ledgerFor(r).ECLExposures()
-	case "1", "2", "3":
+	case account == "":
+		if stage != "1" && stage != "2" && stage != "3" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
+			return
+		}
 		filtered, err := s.ledgerFor(r).ECLExposuresByStage(int(stage[0] - '0'))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
 			return
 		}
 		rows = filtered
+	case stage == "":
+		rows = s.ledgerFor(r).ECLExposuresByAccount(account)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
-		return
+		if stage != "1" && stage != "2" && stage != "3" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
+			return
+		}
+		// Both filters: intersect by the (account, currency) key,
+		// keeping the stage list's (account, currency) order (the
+		// large-tx status/account composition precedent).
+		byStage, err := s.ledgerFor(r).ECLExposuresByStage(int(stage[0] - '0'))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
+			return
+		}
+		type exposureKey struct {
+			account  ledger.AccountID
+			currency string
+		}
+		byAccount := s.ledgerFor(r).ECLExposuresByAccount(account)
+		keep := make(map[exposureKey]struct{}, len(byAccount))
+		for _, row := range byAccount {
+			keep[exposureKey{row.Account, row.Currency}] = struct{}{}
+		}
+		rows = make([]ledger.ECLExposure, 0, len(byStage))
+		for _, row := range byStage {
+			if _, ok := keep[exposureKey{row.Account, row.Currency}]; ok {
+				rows = append(rows, row)
+			}
+		}
 	}
 	if rows == nil {
 		rows = []ledger.ECLExposure{}

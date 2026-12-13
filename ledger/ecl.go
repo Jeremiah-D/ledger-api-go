@@ -517,6 +517,26 @@ func (l *Ledger) ECLExposuresByStage(stage int) ([]ECLExposure, error) {
 	return out, nil
 }
 
+// ECLExposuresByAccount lists the tracked exposure rows for exactly
+// account (LG-533): the per-obligor half of the ECLExposures view,
+// for a provisioning review pulling one obligor's exposures across
+// every currency without paging the whole registry client-side. The
+// match is an exact, case-sensitive AccountID predicate; row shape
+// and (account, currency) order are ECLExposures' — this only adds
+// the account predicate. An unknown account is an empty list, never
+// an error; callers wanting the full list use ECLExposures. The
+// result is never nil.
+func (l *Ledger) ECLExposuresByAccount(account string) []ECLExposure {
+	all := l.ECLExposures()
+	out := make([]ECLExposure, 0, len(all))
+	for _, row := range all {
+		if string(row.Account) == account {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 // BookECLProvision books one day's expected credit loss provision for
 // an obligor: debit the configured credit-loss expense account, credit
 // the loss-allowance account, for floor(exposure * stageRateBps /
