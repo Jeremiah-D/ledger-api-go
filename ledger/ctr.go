@@ -67,6 +67,10 @@ var (
 	// neither flow side: only "inflow" and "outflow" are accepted.
 	// The HTTP layer maps it to 400.
 	ErrInvalidLargeTxDirection = errors.New("ledger: invalid large-transaction direction")
+	// ErrInvalidLargeTxDay is returned by ListLargeTxReportsByDay
+	// when the day filter is not a canonical UTC "2006-01-02"
+	// calendar day. The HTTP layer maps it to 400.
+	ErrInvalidLargeTxDay = errors.New("ledger: invalid large-transaction report day")
 )
 
 // LargeTxDirection is the flow side a report covers.
@@ -744,6 +748,37 @@ func (l *Ledger) ListLargeTxReportsByDirection(direction string) ([]LargeTxRepor
 	out := make([]LargeTxReport, 0, len(all))
 	for _, rep := range all {
 		if rep.Direction == LargeTxDirection(direction) {
+			out = append(out, rep)
+		}
+	}
+	return out, nil
+}
+
+// ListLargeTxReportsByDay returns the stored large-transaction
+// reports for exactly one UTC report day (LG-537): the per-day
+// half of the ListLargeTxReports queue view, for a compliance
+// officer pulling one day's reports across accounts, currencies,
+// and both flow directions — the regulator's per-day retrieval —
+// without paging the full table client-side. The day must be a
+// canonical "2006-01-02" calendar day: a malformed string, a
+// non-canonical spelling (unpadded fields, other separators), or
+// an impossible date is ErrInvalidLargeTxDay (400-class at the
+// HTTP layer); the empty string is not a day — callers wanting
+// the full list use ListLargeTxReports. A valid day with no
+// stored reports (including one already pruned) is an empty,
+// non-nil slice, never an error. Copies (FiledAt deep copy),
+// pruned-rows-stay-pruned, and the (day, account, currency,
+// direction) order are ListLargeTxReports' — this only adds the
+// day predicate.
+func (l *Ledger) ListLargeTxReportsByDay(day string) ([]LargeTxReport, error) {
+	parsed, err := time.Parse("2006-01-02", day)
+	if err != nil || parsed.Format("2006-01-02") != day {
+		return nil, fmt.Errorf("%w: %q (want YYYY-MM-DD)", ErrInvalidLargeTxDay, day)
+	}
+	all := l.ListLargeTxReports()
+	out := make([]LargeTxReport, 0, len(all))
+	for _, rep := range all {
+		if rep.Day == day {
 			out = append(out, rep)
 		}
 	}

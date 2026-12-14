@@ -11039,6 +11039,14 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   `?status=`/`?account=`/`?currency=` as the same intersection,
   `total` counting the intersection — the per-side review a
   compliance officer runs on inflow or outflow alone.
+  `?day=YYYY-MM-DD` narrows to one UTC report day across
+  accounts, currencies, and both flow directions (surrounding
+  whitespace is trimmed, a missing/empty/whitespace-only value
+  lists everything, a valid day with no reports is `[]` with
+  `total: 0`, and a malformed or impossible day is `400`) and
+  composes with `?status=`/`?account=`/`?currency=`/`?direction=`
+  as the same intersection, `total` counting the intersection —
+  the per-day retrieval a regulator inquiry asks for.
 
 ### Suspicious-activity report drafts (SAR/STR)
 

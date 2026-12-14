@@ -16672,12 +16672,20 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 // 400 invalid direction) and composes with
 // ?status=/?account=/?currency= as the same four-part key
 // intersection, total counting the intersection.
+// ?day=YYYY-MM-DD (LG-537) narrows to one UTC report day across
+// accounts, currencies, and both directions (TrimSpace'd;
+// missing, empty, or whitespace-only means no filter, a valid
+// day with no reports is [] with total 0, a malformed or
+// impossible day is 400 invalid day) and composes with
+// ?status=/?account=/?currency=/?direction= as the same
+// four-part key intersection, total counting the intersection.
 //
 //	curl -s localhost:8080/compliance/large-tx-reports
 //	curl -s 'localhost:8080/compliance/large-tx-reports?status=generated'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?account=A&status=filed'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?currency=USD'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?direction=inflow'
+//	curl -s 'localhost:8080/compliance/large-tx-reports?day=2026-10-15'
 func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -16687,6 +16695,7 @@ func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
 	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
 	direction := strings.TrimSpace(r.URL.Query().Get("direction"))
+	day := strings.TrimSpace(r.URL.Query().Get("day"))
 	// Each present filter contributes one four-part-ordered list;
 	// the answer is their intersection by the four-part (day,
 	// account, currency, direction) key, in the first list's order
@@ -16714,6 +16723,14 @@ func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request
 			return
 		}
 		lists = append(lists, byDirection)
+	}
+	if day != "" {
+		byDay, err := s.ledgerFor(r).ListLargeTxReportsByDay(day)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid day: want YYYY-MM-DD"})
+			return
+		}
+		lists = append(lists, byDay)
 	}
 	var reports []ledger.LargeTxReport
 	if len(lists) == 0 {
