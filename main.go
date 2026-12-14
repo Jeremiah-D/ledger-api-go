@@ -16666,11 +16666,18 @@ func (s *server) handleLargeTxReports(w http.ResponseWriter, r *http.Request) {
 // means no filter, an unknown currency is [] with total 0, never
 // 400) and composes with ?status=/?account= as the same four-part
 // key intersection, total counting the intersection.
+// ?direction=inflow|outflow (LG-536) narrows to one flow side
+// across accounts, days, and currencies (TrimSpace'd; missing,
+// empty, or whitespace-only means no filter, any other value is
+// 400 invalid direction) and composes with
+// ?status=/?account=/?currency= as the same four-part key
+// intersection, total counting the intersection.
 //
 //	curl -s localhost:8080/compliance/large-tx-reports
 //	curl -s 'localhost:8080/compliance/large-tx-reports?status=generated'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?account=A&status=filed'
 //	curl -s 'localhost:8080/compliance/large-tx-reports?currency=USD'
+//	curl -s 'localhost:8080/compliance/large-tx-reports?direction=inflow'
 func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -16679,6 +16686,7 @@ func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request
 	status := r.URL.Query().Get("status")
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
 	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	direction := strings.TrimSpace(r.URL.Query().Get("direction"))
 	// Each present filter contributes one four-part-ordered list;
 	// the answer is their intersection by the four-part (day,
 	// account, currency, direction) key, in the first list's order
@@ -16698,6 +16706,14 @@ func (s *server) handleListLargeTxReports(w http.ResponseWriter, r *http.Request
 	}
 	if currency != "" {
 		lists = append(lists, s.ledgerFor(r).ListLargeTxReportsByCurrency(currency))
+	}
+	if direction != "" {
+		byDirection, err := s.ledgerFor(r).ListLargeTxReportsByDirection(direction)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid direction: want inflow or outflow"})
+			return
+		}
+		lists = append(lists, byDirection)
 	}
 	var reports []ledger.LargeTxReport
 	if len(lists) == 0 {

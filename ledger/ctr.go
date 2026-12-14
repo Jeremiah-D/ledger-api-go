@@ -62,6 +62,11 @@ var (
 	// neither lifecycle state: only "generated" and "filed" are
 	// accepted. The HTTP layer maps it to 400.
 	ErrInvalidLargeTxReportStatus = errors.New("ledger: invalid large-transaction report status")
+	// ErrInvalidLargeTxDirection is returned by
+	// ListLargeTxReportsByDirection when the direction filter names
+	// neither flow side: only "inflow" and "outflow" are accepted.
+	// The HTTP layer maps it to 400.
+	ErrInvalidLargeTxDirection = errors.New("ledger: invalid large-transaction direction")
 )
 
 // LargeTxDirection is the flow side a report covers.
@@ -715,6 +720,34 @@ func (l *Ledger) ListLargeTxReportsByCurrency(currency string) []LargeTxReport {
 		}
 	}
 	return out
+}
+
+// ListLargeTxReportsByDirection returns the stored
+// large-transaction reports on one flow side (LG-536): the
+// per-direction half of the ListLargeTxReports queue view, for a
+// compliance officer reviewing only the inflow (debit) side or only
+// the outflow (credit) side across accounts, days, and currencies
+// without paging the full table client-side. Copies (FiledAt deep
+// copy), pruned-rows-stay-pruned, and the (day, account, currency,
+// direction) order are ListLargeTxReports' — this only adds the
+// direction predicate. An unknown direction string is
+// ErrInvalidLargeTxDirection (400-class at the HTTP layer); the
+// empty string is not a direction — callers wanting the full list
+// use ListLargeTxReports.
+func (l *Ledger) ListLargeTxReportsByDirection(direction string) ([]LargeTxReport, error) {
+	switch LargeTxDirection(direction) {
+	case LargeTxInflow, LargeTxOutflow:
+	default:
+		return nil, fmt.Errorf("%w: %q (want inflow or outflow)", ErrInvalidLargeTxDirection, direction)
+	}
+	all := l.ListLargeTxReports()
+	out := make([]LargeTxReport, 0, len(all))
+	for _, rep := range all {
+		if rep.Direction == LargeTxDirection(direction) {
+			out = append(out, rep)
+		}
+	}
+	return out, nil
 }
 
 // largeTxReportsForDayLocked returns the stored reports for one UTC day,

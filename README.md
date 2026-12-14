@@ -11032,6 +11032,13 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   composes with `?status=`/`?account=` as the same intersection,
   `total` counting the intersection — the per-currency queue a
   regulator filing run pulls.
+  `?direction=inflow|outflow` narrows to one flow side across
+  accounts, days, and currencies (surrounding whitespace is
+  trimmed, a missing/empty/whitespace-only value lists everything,
+  and any other value is `400`) and composes with
+  `?status=`/`?account=`/`?currency=` as the same intersection,
+  `total` counting the intersection — the per-side review a
+  compliance officer runs on inflow or outflow alone.
 
 ### Suspicious-activity report drafts (SAR/STR)
 
