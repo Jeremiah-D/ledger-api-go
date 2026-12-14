@@ -16000,12 +16000,57 @@ func (s *server) handleClearVelocityLimit(w http.ResponseWriter, r *http.Request
 
 // handleListVelocityLimits implements GET /velocity-limits: lists every
 // configured rolling velocity limit, sorted by (account, currency).
+// ?account= and ?currency= (LG-540) narrow the list to one payer
+// across every currency, or one currency across every payer (exact,
+// case-sensitive, no currency normalization, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter, an unknown account or
+// lowercase currency is an empty list, never 400). Present filters
+// compose as an intersection by the (account, currency) key. The
+// envelope stays {"velocity_limits": [...]}, empty is [], never
+// null. Read-only: no audit event, no metrics.
 func (s *server) handleListVelocityLimits(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	limits := s.ledgerFor(r).VelocityLimits()
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	var lists [][]ledger.VelocityLimit
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).VelocityLimitsByAccount(account))
+	}
+	if currency != "" {
+		lists = append(lists, s.ledgerFor(r).VelocityLimitsByCurrency(currency))
+	}
+	var limits []ledger.VelocityLimit
+	if len(lists) == 0 {
+		limits = s.ledgerFor(r).VelocityLimits()
+	} else {
+		type limitKey struct {
+			account  ledger.AccountID
+			currency string
+		}
+		keep := make(map[limitKey]struct{}, len(lists[0]))
+		for _, row := range lists[0] {
+			keep[limitKey{row.Account, row.Currency}] = struct{}{}
+		}
+		for _, list := range lists[1:] {
+			next := make(map[limitKey]struct{}, len(list))
+			for _, row := range list {
+				key := limitKey{row.Account, row.Currency}
+				if _, ok := keep[key]; ok {
+					next[key] = struct{}{}
+				}
+			}
+			keep = next
+		}
+		limits = make([]ledger.VelocityLimit, 0, len(lists[0]))
+		for _, row := range lists[0] {
+			if _, ok := keep[limitKey{row.Account, row.Currency}]; ok {
+				limits = append(limits, row)
+			}
+		}
+	}
 	out := make([]map[string]any, 0, len(limits))
 	for _, lim := range limits {
 		out = append(out, velocityLimitJSON(lim))

@@ -3258,7 +3258,10 @@ Windows start when the limit is configured — history before that is not
 backfilled, and only accounts with a configured limit accumulate events,
 so memory stays bounded by the configured windows. The configuration
 (not the windows) round-trips through disaster-recovery snapshots;
-`GET /velocity-limits` lists limits, `GET /velocity-limits/usage`
+`GET /velocity-limits` lists limits (optional `?account=` / `?currency=`
+filters, exact and case-sensitive with no currency normalization,
+composing as an intersection; unknown values return an empty list),
+`GET /velocity-limits/usage`
 reports the current window usage, and the reconcile report lists every
 configured limit (`velocity_limits`). Breaches land in the structured
 audit log as `velocity_limit_breach` and are counted in

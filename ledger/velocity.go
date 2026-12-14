@@ -479,3 +479,44 @@ func (l *Ledger) VelocityLimits() []VelocityLimit {
 	defer l.mu.RUnlock()
 	return l.velocityLimitsLocked()
 }
+
+// VelocityLimitsByAccount lists the configured velocity limits for
+// exactly account (LG-540): the per-payer half of the VelocityLimits
+// view, for a risk review pulling one payer's limits across every
+// currency without paging the whole registry client-side. The match
+// is an exact, case-sensitive AccountID predicate; row shape and
+// (account, currency) order are VelocityLimits' — this only adds the
+// account predicate. An unknown account is an empty list, never an
+// error; callers wanting the full list use VelocityLimits. The
+// result is never nil.
+func (l *Ledger) VelocityLimitsByAccount(account string) []VelocityLimit {
+	all := l.VelocityLimits()
+	out := make([]VelocityLimit, 0, len(all))
+	for _, row := range all {
+		if string(row.Account) == account {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// VelocityLimitsByCurrency lists the configured velocity limits in
+// exactly currency (LG-540): the per-currency half of the
+// VelocityLimits view, for a risk review grouping limits by currency
+// across every payer without pulling the whole registry to filter
+// client-side. The match is an exact, case-sensitive currency
+// predicate with no normalization (a lowercase "usd" matches
+// nothing); row shape and (account, currency) order are
+// VelocityLimits' — this only adds the currency predicate. An
+// unknown currency is an empty list, never an error; callers wanting
+// the full list use VelocityLimits. The result is never nil.
+func (l *Ledger) VelocityLimitsByCurrency(currency string) []VelocityLimit {
+	all := l.VelocityLimits()
+	out := make([]VelocityLimit, 0, len(all))
+	for _, row := range all {
+		if row.Currency == currency {
+			out = append(out, row)
+		}
+	}
+	return out
+}
