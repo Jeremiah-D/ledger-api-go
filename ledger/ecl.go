@@ -537,6 +537,27 @@ func (l *Ledger) ECLExposuresByAccount(account string) []ECLExposure {
 	return out
 }
 
+// ECLExposuresByCurrency lists the tracked exposure rows in exactly
+// currency (LG-538): the per-currency half of the ECLExposures view,
+// for a provisioning review grouping Stage 2/3 exposure by currency
+// without pulling the whole registry to filter client-side. The match
+// is an exact, case-sensitive currency predicate with no
+// normalization (a lowercase "usd" matches nothing); row shape and
+// (account, currency) order are ECLExposures' — this only adds the
+// currency predicate. An unknown currency is an empty list, never an
+// error; callers wanting the full list use ECLExposures. The result
+// is never nil.
+func (l *Ledger) ECLExposuresByCurrency(currency string) []ECLExposure {
+	all := l.ECLExposures()
+	out := make([]ECLExposure, 0, len(all))
+	for _, row := range all {
+		if row.Currency == currency {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 // BookECLProvision books one day's expected credit loss provision for
 // an obligor: debit the configured credit-loss expense account, credit
 // the loss-allowance account, for floor(exposure * stageRateBps /

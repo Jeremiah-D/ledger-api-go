@@ -5230,8 +5230,11 @@ review (missing/empty lists everything, any other value is `400`
 invalid stage, no match is `[]`), and `?account=` narrows it to one
 obligor across every currency (exact, case-sensitive, trimmed;
 missing/empty/whitespace-only lists everything, an unknown account
-is `[]`, and it composes with `?stage=` as an intersection, still a
-bare array with no total); the
+is `[]`), and `?currency=` narrows it to one currency across every
+obligor (exact, case-sensitive, no normalization, trimmed;
+missing/empty/whitespace-only lists everything, an unknown or
+lowercase currency is `[]`); present filters compose as an
+intersection, still a bare array with no total); the
 reconcile report discloses every exposure's stage/exposure/provisioned
 figures plus the per-currency provision-coverage ratio
 (`provisioned/exposure`).

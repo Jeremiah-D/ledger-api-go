@@ -5284,14 +5284,18 @@ func (s *server) handleSetECLDaysPastDue(w http.ResponseWriter, r *http.Request)
 // ?account= (LG-533) narrows to one obligor across every currency
 // (exact, case-sensitive internal AccountID, TrimSpace'd; missing,
 // empty, or whitespace-only means no filter, an unknown account is
-// [], never 400) and composes with ?stage= as an intersection by
-// the (account, currency) key. The envelope stays a bare array — no
-// total. Read-only: no audit event, no metrics, and an empty result
+// [], never 400). ?currency= (LG-538) narrows to one currency across
+// every obligor (exact, case-sensitive, no normalization, TrimSpace'd;
+// missing, empty, or whitespace-only means no filter, an unknown or
+// lowercase currency is [], never 400). Present filters compose as an
+// intersection by the (account, currency) key. The envelope stays a
+// bare array — no total. Read-only: no audit event, no metrics, and an empty result
 // is [], never null.
 //
 //	curl -s localhost:8080/ecl/exposures
 //	curl -s 'localhost:8080/ecl/exposures?stage=3'
 //	curl -s 'localhost:8080/ecl/exposures?account=borrower&stage=2'
+//	curl -s 'localhost:8080/ecl/exposures?currency=USD&stage=2'
 func (s *server) handleListECLExposures(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -5299,47 +5303,53 @@ func (s *server) handleListECLExposures(w http.ResponseWriter, r *http.Request) 
 	}
 	stage := r.URL.Query().Get("stage")
 	account := strings.TrimSpace(r.URL.Query().Get("account"))
-	var rows []ledger.ECLExposure
-	switch {
-	case stage == "" && account == "":
-		rows = s.ledgerFor(r).ECLExposures()
-	case account == "":
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	// Collect one filtered list per present filter, then intersect
+	// by the (account, currency) key, keeping the first list's
+	// (account, currency) order (the large-tx/SAR lists precedent).
+	var lists [][]ledger.ECLExposure
+	if stage != "" {
 		if stage != "1" && stage != "2" && stage != "3" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
 			return
 		}
-		filtered, err := s.ledgerFor(r).ECLExposuresByStage(int(stage[0] - '0'))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
-			return
-		}
-		rows = filtered
-	case stage == "":
-		rows = s.ledgerFor(r).ECLExposuresByAccount(account)
-	default:
-		if stage != "1" && stage != "2" && stage != "3" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
-			return
-		}
-		// Both filters: intersect by the (account, currency) key,
-		// keeping the stage list's (account, currency) order (the
-		// large-tx status/account composition precedent).
 		byStage, err := s.ledgerFor(r).ECLExposuresByStage(int(stage[0] - '0'))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid stage: want 1, 2, or 3"})
 			return
 		}
+		lists = append(lists, byStage)
+	}
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).ECLExposuresByAccount(account))
+	}
+	if currency != "" {
+		lists = append(lists, s.ledgerFor(r).ECLExposuresByCurrency(currency))
+	}
+	var rows []ledger.ECLExposure
+	if len(lists) == 0 {
+		rows = s.ledgerFor(r).ECLExposures()
+	} else {
 		type exposureKey struct {
 			account  ledger.AccountID
 			currency string
 		}
-		byAccount := s.ledgerFor(r).ECLExposuresByAccount(account)
-		keep := make(map[exposureKey]struct{}, len(byAccount))
-		for _, row := range byAccount {
+		keep := make(map[exposureKey]struct{}, len(lists[0]))
+		for _, row := range lists[0] {
 			keep[exposureKey{row.Account, row.Currency}] = struct{}{}
 		}
-		rows = make([]ledger.ECLExposure, 0, len(byStage))
-		for _, row := range byStage {
+		for _, list := range lists[1:] {
+			next := make(map[exposureKey]struct{}, len(list))
+			for _, row := range list {
+				key := exposureKey{row.Account, row.Currency}
+				if _, ok := keep[key]; ok {
+					next[key] = struct{}{}
+				}
+			}
+			keep = next
+		}
+		rows = make([]ledger.ECLExposure, 0, len(lists[0]))
+		for _, row := range lists[0] {
 			if _, ok := keep[exposureKey{row.Account, row.Currency}]; ok {
 				rows = append(rows, row)
 			}
