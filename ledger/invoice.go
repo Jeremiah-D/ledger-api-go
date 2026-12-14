@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 )
@@ -101,6 +102,11 @@ var (
 	// voiding one is an idempotent no-op — so the amendment carries
 	// its own closed-invoice error.)
 	ErrInvoiceNotOpen = errors.New("ledger: invoice is not open")
+	// ErrInvalidInvoiceStatus is returned by ListInvoicesByStatus
+	// when the status is not one of issued, partial, paid, overdue,
+	// or voided. 400-class: an unknown lifecycle state is a bad
+	// filter, never an empty list.
+	ErrInvalidInvoiceStatus = errors.New("ledger: invalid invoice status")
 )
 
 // validInvoiceStatus reports whether s is a status the register can
@@ -217,6 +223,30 @@ func (l *Ledger) ListInvoices(account AccountID, currency string) []Invoice {
 		return out[i].IssuedAt.Before(out[j].IssuedAt)
 	})
 	return out
+}
+
+// ListInvoicesByStatus returns the invoices in one lifecycle state
+// (LG-539): the status-filtered half of the ListInvoices view, for a
+// collections operator who wants only the overdue queue or finance
+// who wants only what was already paid, without paging the full
+// register client-side. The (IssuedAt, ID) order and the non-nil
+// empty slice are ListInvoices' — this only adds the status
+// predicate. An unknown status string (including the empty string,
+// which is not a status — callers wanting the full list use
+// ListInvoices) is ErrInvalidInvoiceStatus, 400-class at the HTTP
+// layer; the match is exact and case-sensitive.
+func (l *Ledger) ListInvoicesByStatus(status string) ([]Invoice, error) {
+	if !validInvoiceStatus(InvoiceStatus(status)) {
+		return nil, fmt.Errorf("%w: %q (want issued, partial, paid, overdue, or voided)", ErrInvalidInvoiceStatus, status)
+	}
+	all := l.ListInvoices("", "")
+	out := make([]Invoice, 0, len(all))
+	for _, inv := range all {
+		if inv.Status == InvoiceStatus(status) {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
 }
 
 // ApplyPayment retires the account's open invoices FIFO with amountCents:

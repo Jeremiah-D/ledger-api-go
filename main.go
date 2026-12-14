@@ -15299,7 +15299,18 @@ func (s *server) handleGetInvoice(w http.ResponseWriter, r *http.Request) {
 
 // handleListInvoices implements GET /invoices: lists invoices,
 // optionally filtered by ?account= and ?currency=, in (issued_at, id)
-// order.
+// order. ?status=issued|partial|paid|overdue|voided (LG-539) narrows
+// the list to one lifecycle state — the overdue collections queue,
+// the paid set, ... — composing with ?account=/?currency= as an
+// intersection by invoice ID; a missing, empty, or whitespace-only
+// value lists everything the other filters select, any other value
+// is 400 invalid status (never an empty list), and a valid status
+// with no match is {"invoices": []}, never null. The envelope is
+// unchanged (no total). Read-only: no audit event, no metrics.
+//
+//	curl -s localhost:8080/invoices
+//	curl -s 'localhost:8080/invoices?status=overdue'
+//	curl -s 'localhost:8080/invoices?account=acme&status=paid'
 func (s *server) handleListInvoices(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -15307,6 +15318,24 @@ func (s *server) handleListInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	invoices := s.ledgerFor(r).ListInvoices(ledger.AccountID(q.Get("account")), q.Get("currency"))
+	if status := strings.TrimSpace(q.Get("status")); status != "" {
+		byStatus, err := s.ledgerFor(r).ListInvoicesByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want issued, partial, paid, overdue, or voided"})
+			return
+		}
+		keep := make(map[string]struct{}, len(byStatus))
+		for _, inv := range byStatus {
+			keep[inv.ID] = struct{}{}
+		}
+		next := make([]ledger.Invoice, 0, len(invoices))
+		for _, inv := range invoices {
+			if _, ok := keep[inv.ID]; ok {
+				next = append(next, inv)
+			}
+		}
+		invoices = next
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"invoices": invoices})
 }
 

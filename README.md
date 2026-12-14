@@ -11478,6 +11478,14 @@ drive the collections workflow that dunning escalates on.
   Amending to the current account is a no-op; the change is audited
   as `invoice_account_amended` (both accounts in the event) and does
   not bump the ledger version.
+- **List filter**: `GET /invoices?status=overdue` (LG-539, Go API
+  `ListInvoicesByStatus`) narrows the register to one lifecycle state
+  (`issued` / `partial` / `paid` / `overdue` / `voided`) in the same
+  `(issued_at, id)` order, composing with `?account=` / `?currency=`
+  as an intersection — so collections can pull just the overdue queue
+  and finance just the paid set. A missing or empty `status` lists
+  everything the other filters select; an unknown value is `400`
+  invalid status, never an empty list.
 - **Dunning 衔接**: open invoices past due feed the collections
   escalation directly — an overdue invoice is a FIFO lot aged from its
   due date, so a `(account, currency)` with a dunning policy escalates
