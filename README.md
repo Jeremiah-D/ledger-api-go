@@ -1870,7 +1870,14 @@ a card scheme refuses settlement after the auth window.
 `POST /mandates/{id}/preauth/{preauth_id}/release` drops the
 reservation without settling (idempotent on terminal states);
 `GET /mandates/{id}/preauth/{preauth_id}` reads one,
-`GET /mandates/{id}/preauth` lists the mandate's, and expiry is lazy
+`GET /mandates/{id}/preauth` lists the mandate's (the optional
+`?status=active|captured|released|expired` narrows it to one
+effective lifecycle state — the active queue still reserving limit,
+the expired queue awaiting cleanup — matched on the effective
+status, so a lazily expired authorization reads as expired, never
+active; an unknown status is `400`, validated before the mandate
+lookup, and a valid status with no match is an empty list), and
+expiry is lazy
 by predicate (`ExpiresAt` is required — authorizations are always
 time-bound) plus `POST /mandates/preauth/expire` for observability.
 An active, unexpired authorization's deadline can be lengthened in

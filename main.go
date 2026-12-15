@@ -2963,13 +2963,31 @@ func (s *server) handleGetPreAuth(w http.ResponseWriter, r *http.Request) {
 
 // handleListMandatePreAuths implements GET /mandates/{id}/preauth: every
 // pre-authorization under the mandate with its effective status, sorted
-// by ID. 404 on an unknown mandate.
+// by ID. 404 on an unknown mandate. The optional ?status= narrows the
+// list to one effective lifecycle state (LG-545) — the active queue
+// still reserving mandate limit, the expired queue awaiting cleanup,
+// ... — matched on the effective status, so a lazily expired
+// authorization reads as expired, never active; a missing, empty, or
+// whitespace-only value lists everything, any other value is 400
+// invalid status (never an empty list, and validated before the
+// mandate lookup), and a valid status with no match is
+// {"mandate_id": ..., "preauths": []}, never null. The envelope is
+// unchanged. Read-only: no audit event, no metrics.
+//
+//	curl -s localhost:8080/mandates/m-sub/preauth
+//	curl -s 'localhost:8080/mandates/m-sub/preauth?status=active'
 func (s *server) handleListMandatePreAuths(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	preauths, err := s.ledgerFor(r).ListMandatePreAuths(r.PathValue("id"))
+	var preauths []ledger.PreAuth
+	var err error
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+		preauths, err = s.ledgerFor(r).ListMandatePreAuthsByStatus(r.PathValue("id"), status)
+	} else {
+		preauths, err = s.ledgerFor(r).ListMandatePreAuths(r.PathValue("id"))
+	}
 	if err != nil {
 		if writeMandateError(w, err) {
 			return

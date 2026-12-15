@@ -113,6 +113,11 @@ var (
 	// journal their settlement entry under the capture ID, so the
 	// namespaces must not collide).
 	ErrPreAuthCaptureIDConflict = errors.New("ledger: pre-authorization capture ID already used as a journal entry ID")
+	// ErrInvalidPreAuthStatus is returned by
+	// ListMandatePreAuthsByStatus when the status is not one of
+	// active, captured, released, or expired. 400-class: an unknown
+	// lifecycle state is a bad filter, never an empty list.
+	ErrInvalidPreAuthStatus = errors.New("ledger: invalid pre-authorization status")
 )
 
 // PreAuth is one mandate-limit reservation: the pre-authorization for a
@@ -633,6 +638,41 @@ func (l *Ledger) ListMandatePreAuths(mandateID string) ([]PreAuth, error) {
 		out = append(out, preauthWithEffectiveStatus(l.preauths[id], now))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// ListMandatePreAuthsByStatus returns the mandate's pre-authorizations
+// in one lifecycle state (LG-545): the status-filtered half of the
+// ListMandatePreAuths view, for a merchant who wants only the active
+// queue still reserving mandate limit or the expired queue awaiting
+// cleanup, without paging the full list client-side. The match is on
+// the effective status ListMandatePreAuths reports, so an active
+// authorization past its ExpiresAt lands in expired, never active —
+// a client-side filter on the stored status would miss exactly those.
+// The ID order and the non-nil empty slice are ListMandatePreAuths' —
+// this only adds the status predicate. An unknown status string
+// (including the empty string, which is not a status — callers
+// wanting the full list use ListMandatePreAuths) is
+// ErrInvalidPreAuthStatus, 400-class at the HTTP layer, validated
+// before the mandate lookup so a bad filter is 400 even for an
+// unknown mandate; the match is exact and case-sensitive. An unknown
+// mandate with a valid status fails with ErrMandateNotFound.
+func (l *Ledger) ListMandatePreAuthsByStatus(mandateID, status string) ([]PreAuth, error) {
+	switch status {
+	case PreAuthStatusActive, PreAuthStatusCaptured, PreAuthStatusReleased, PreAuthStatusExpired:
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, captured, released, or expired)", ErrInvalidPreAuthStatus, status)
+	}
+	all, err := l.ListMandatePreAuths(mandateID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PreAuth, 0, len(all))
+	for _, p := range all {
+		if p.Status == status {
+			out = append(out, p)
+		}
+	}
 	return out, nil
 }
 
