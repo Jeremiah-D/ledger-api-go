@@ -743,7 +743,12 @@ rejection never blocks the others, and missed runs are skipped (counted
 as `skipped_runs`) rather than caught up. Plans support
 pause/resume/cancel (`POST /transfer-schedules/{id}/pause|resume|cancel`;
 cancelled/completed are terminal), run history (`GET
-/transfer-schedules/{id}/runs`, newest first, `?limit=`), and the
+/transfer-schedules/{id}/runs`, newest first, `?limit=` caps the rows
+and `?status=fired|failed` narrows to one run outcome — the failed
+queue an operator works when a recurring payment keeps rejecting, with
+the status predicate applied before the limit cap so newer successes
+can never hide older failures; an unknown status is 400, validated
+before the schedule lookup), and the
 `Reconcile` report counts active plans (`active_transfer_schedules`).
 Fired runs increment `ledger_scheduled_transfers_total`. Schedules are
 structural state: they survive disaster-recovery snapshots (run history

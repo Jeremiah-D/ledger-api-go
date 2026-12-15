@@ -81,6 +81,11 @@ var (
 	// names a settlement account without a target currency: the account
 	// would have no currency to settle into.
 	ErrScheduleBadFXPair = errors.New("ledger: schedule FX pair needs a target currency for a settlement account")
+	// ErrInvalidScheduleRunStatus is returned by
+	// ListScheduleRunsByStatus when the status is not "fired" or
+	// "failed". 400-class: an unknown run outcome is a bad filter,
+	// never an empty list.
+	ErrInvalidScheduleRunStatus = errors.New("ledger: invalid schedule run status")
 )
 
 // ScheduleStatus is the lifecycle state of a TransferSchedule.
@@ -558,6 +563,44 @@ func (l *Ledger) ListScheduleRuns(id string, limit int) ([]ScheduleRun, error) {
 	out := make([]ScheduleRun, 0, len(runs))
 	for i := len(runs) - 1; i >= 0; i-- {
 		out = append(out, runs[i])
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ListScheduleRunsByStatus returns the schedule's run history narrowed
+// to one outcome (LG-546): the status-filtered half of the
+// ListScheduleRuns view, for an operator working the failed-run queue
+// of a recurring payment without pulling the full history and
+// filtering client-side — where a ?limit= window applied before the
+// filter would push older failures out of view and read as "no
+// failures". The status predicate applies before the limit cap, the
+// newest-first order and the non-nil empty slice are ListScheduleRuns'
+// — this only adds the predicate. An unknown status string (including
+// the empty string, which is not a status — callers wanting the full
+// history use ListScheduleRuns) is ErrInvalidScheduleRunStatus,
+// 400-class at the HTTP layer, validated before the schedule lookup so
+// a bad filter is 400 even for an unknown schedule; the match is exact
+// and case-sensitive. An unknown schedule with a valid status fails
+// with ErrScheduleNotFound.
+func (l *Ledger) ListScheduleRunsByStatus(id, status string, limit int) ([]ScheduleRun, error) {
+	switch status {
+	case "fired", "failed":
+	default:
+		return nil, fmt.Errorf("%w: %q (want fired or failed)", ErrInvalidScheduleRunStatus, status)
+	}
+	all, err := l.ListScheduleRuns(id, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ScheduleRun, 0, len(all))
+	for _, run := range all {
+		if run.Status != status {
+			continue
+		}
+		out = append(out, run)
 		if limit > 0 && len(out) >= limit {
 			break
 		}

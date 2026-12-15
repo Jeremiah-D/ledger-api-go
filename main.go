@@ -3210,6 +3210,19 @@ func (s *server) handleGetTransferSchedule(w http.ResponseWriter, r *http.Reques
 
 // handleListScheduleRuns implements GET /transfer-schedules/{id}/runs:
 // the schedule's run history, newest first. ?limit=N caps the rows.
+// The optional ?status= narrows the history to one run outcome
+// (LG-546) — the failed queue an operator works when a recurring
+// payment keeps rejecting, or the fired queue confirming what actually
+// booked — with the predicate applied before the ?limit= cap, so a
+// small limit can never hide older failures behind newer successes; a
+// missing, empty, or whitespace-only value lists everything, any other
+// value is 400 invalid status (never an empty list, and validated
+// before the schedule lookup), and a valid status with no match is
+// {"schedule_id": ..., "runs": []}, never null. The envelope is
+// unchanged. Read-only: no audit event, no metrics.
+//
+//	curl -s localhost:8080/transfer-schedules/rent/runs
+//	curl -s 'localhost:8080/transfer-schedules/rent/runs?status=failed&limit=10'
 func (s *server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -3225,8 +3238,18 @@ func (s *server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	id := r.PathValue("id")
-	runs, err := s.ledgerFor(r).ListScheduleRuns(id, limit)
+	var runs []ledger.ScheduleRun
+	var err error
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+		runs, err = s.ledgerFor(r).ListScheduleRunsByStatus(id, status, limit)
+	} else {
+		runs, err = s.ledgerFor(r).ListScheduleRuns(id, limit)
+	}
 	if err != nil {
+		if errors.Is(err, ledger.ErrInvalidScheduleRunStatus) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
