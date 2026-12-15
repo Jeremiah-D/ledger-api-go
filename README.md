@@ -12684,6 +12684,15 @@ anonymous-operator flow:
   secret for the same identity; the old secret dual-runs through the
   grace window so rolling deployments never drop in flight. `POST
   /api-keys/{id}/revoke` retires immediately (idempotent).
+- `GET /api-keys` lists every key's public record (never secret
+  material); the optional `?status=active|revoked|expired` narrows
+  it to one effective lifecycle state (LG-547) — the still usable
+  keys for a security audit, or the revoked/expired cleanup queue —
+  matched on the server's lazy predicate, so a key past its expiry
+  reads as expired, never active, and a key both revoked and expired
+  reads as revoked only. A missing or empty value lists everything,
+  any other value is `400`, and a valid status with no match is
+  `{"keys": []}`.
 - `ledger.ReviseAPIKey(id, patch)` revises a live key's attributes in
   place — name, scopes, expiry, per-minute rate limit — without
   revoke-and-recreate: the key keeps its identity and its secret (a

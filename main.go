@@ -13429,8 +13429,8 @@ func (s *server) handleMT950Import(w http.ResponseWriter, r *http.Request) {
 // ledger account the confirmation belongs to, and the raw
 // MT900/MT910 FIN text.
 type mt900910ImportRequest struct {
-	Account   ledger.AccountID `json:"account"`
-	MT900910  string           `json:"mt900910"`
+	Account  ledger.AccountID `json:"account"`
+	MT900910 string           `json:"mt900910"`
 }
 
 // handleMT900910Import implements POST /mt900910/import (LG-451):
@@ -18618,8 +18618,29 @@ func (s *server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListAPIKeys implements GET /api-keys: every key's public
-// record (secret material never included). Requires admin:keys.
+// record (secret material never included). Requires admin:keys. The
+// optional ?status= narrows the list to one effective lifecycle
+// state (LG-547) — the still usable active keys, the revoked or
+// expired cleanup queue — matched on the server's lazy predicate, so
+// a key past its expiry reads as expired, never active, and a key
+// both revoked and expired reads as revoked only; a missing, empty,
+// or whitespace-only value lists everything, any other value is 400
+// invalid status (never an empty list), and a valid status with no
+// match is {"keys": []}, never null. The envelope is unchanged.
+// Read-only: no audit event, no metrics.
+//
+//	curl -s localhost:8080/api-keys
+//	curl -s 'localhost:8080/api-keys?status=active'
 func (s *server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+		keys, err := s.ledgerFor(r).ListAPIKeysByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"keys": s.ledgerFor(r).ListAPIKeys()})
 }
 

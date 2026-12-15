@@ -114,6 +114,9 @@ var (
 	// ErrAPIKeyInvalid is returned when no stored key matches the
 	// presented secret.
 	ErrAPIKeyInvalid = errors.New("ledger: invalid API key")
+	// ErrInvalidAPIKeyStatus is returned by ListAPIKeysByStatus for a
+	// status outside the closed effective-status set.
+	ErrInvalidAPIKeyStatus = errors.New("ledger: invalid API key status")
 )
 
 // IsValidAPIKeyScope reports whether s is one of the closed scope set.
@@ -161,6 +164,21 @@ func (k *APIKey) active(now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// effectiveStatus reports the key's lifecycle state at now, derived
+// from the same lazy predicate active uses — there is no stored
+// status field. Revocation wins over expiry: a key that is both
+// revoked and past its expiry reads revoked, matching active's check
+// order, so the three states partition every key exactly once.
+func (k *APIKey) effectiveStatus(now time.Time) string {
+	if !k.RevokedAt.IsZero() && !now.Before(k.RevokedAt) {
+		return "revoked"
+	}
+	if !k.ExpiresAt.IsZero() && !now.Before(k.ExpiresAt) {
+		return "expired"
+	}
+	return "active"
 }
 
 // publicCopy returns the key with secret material stripped for API
@@ -440,6 +458,37 @@ func (l *Ledger) ListAPIKeys() []*APIKey {
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out
+}
+
+// ListAPIKeysByStatus returns the public records of the keys in one
+// effective lifecycle state (LG-547): the status-filtered half of the
+// ListAPIKeys view, for a security audit that wants only the still
+// usable active keys or the revoked/expired cleanup queue, without
+// re-deriving the lazy predicate client-side from the timestamps — a
+// client-side copy of active's check order would drift from the
+// server's. The match is on the effective status at call time, so a
+// key past its ExpiresAt lands in expired, never active, and a key
+// both revoked and expired lands in revoked only. The creation order,
+// the secret stripping, and the non-nil empty slice are
+// ListAPIKeys' — this only adds the status predicate. An unknown
+// status string (including the empty string, which is not a status —
+// callers wanting the full list use ListAPIKeys) is
+// ErrInvalidAPIKeyStatus, 400-class at the HTTP layer; the match is
+// exact and case-sensitive.
+func (l *Ledger) ListAPIKeysByStatus(status string) ([]*APIKey, error) {
+	switch status {
+	case "active", "revoked", "expired":
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, revoked, or expired)", ErrInvalidAPIKeyStatus, status)
+	}
+	now := time.Now().UTC()
+	out := make([]*APIKey, 0)
+	for _, k := range l.ListAPIKeys() {
+		if k.effectiveStatus(now) == status {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }
 
 // apiKeySnapshot is the serializable form of an API key for snapshot
