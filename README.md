@@ -10475,6 +10475,11 @@ curl -s -X POST localhost:8080/virtual-accounts \
 - The mapping table round-trips through snapshots, and `POST /reconcile`
   discloses the mappings plus the version. `GET /metrics` counts
   attributions as `ledger_van_attributions_total`.
+- `GET /virtual-accounts?parent=merchant` narrows the list to the VANs
+  attributing to one parent account (exact match, VAN order) — the
+  per-merchant enumeration for collection operations. An empty value
+  lists everything; an unknown parent returns an empty list, and the
+  `version` in the response stays the global mapping counter.
 
 ### Account tags and the tag-dimension rollup (`PUT /accounts/{id}/tags`, `GET /rollup?tag=k:v`)
 

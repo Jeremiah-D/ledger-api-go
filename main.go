@@ -15785,14 +15785,23 @@ func (s *server) handleRegisterVirtualAccount(w http.ResponseWriter, r *http.Req
 
 // handleListVirtualAccounts implements GET /virtual-accounts: every
 // van -> parent mapping, sorted by VAN, plus the mapping version
-// counter.
+// counter. The optional ?parent= filter narrows the list to the VANs
+// attributing to one parent account (exact match); an empty or
+// whitespace-only value lists everything, and an unknown parent yields
+// an empty list rather than a 404. The version stays the global
+// mapping counter either way.
 func (s *server) handleListVirtualAccounts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
 	l := s.ledgerFor(r)
-	mappings := l.ListVirtualAccounts()
+	var mappings []ledger.VirtualAccount
+	if parent := strings.TrimSpace(r.URL.Query().Get("parent")); parent != "" {
+		mappings = l.ListVirtualAccountsByParent(ledger.AccountID(parent))
+	} else {
+		mappings = l.ListVirtualAccounts()
+	}
 	rows := make([]map[string]string, 0, len(mappings))
 	for _, m := range mappings {
 		rows = append(rows, map[string]string{"van": string(m.VAN), "parent": string(m.Parent)})

@@ -151,6 +151,23 @@ func (l *Ledger) ListVirtualAccounts() []VirtualAccount {
 	return l.virtualAccountsLocked()
 }
 
+// ListVirtualAccountsByParent returns the van -> parent mappings whose
+// parent is exactly parent, sorted by VAN: the collection-side
+// enumeration of every VAN attributing to one merchant operating
+// account. An unknown parent yields an empty (never nil) list, not an
+// error — registration never required the parent to pre-exist.
+func (l *Ledger) ListVirtualAccountsByParent(parent AccountID) []VirtualAccount {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]VirtualAccount, 0)
+	for _, m := range l.virtualAccountsLocked() {
+		if m.Parent == parent {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // VirtualAccountVersion is the mapping mutation counter: every
 // registration, re-registration to a different parent, and removal bumps
 // it. Idempotent no-ops do not.
