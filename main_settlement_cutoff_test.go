@@ -146,3 +146,85 @@ func TestSettlementDeferralHTTPFlow(t *testing.T) {
 		t.Fatalf("/metrics missing ledger_settlement_next_window_queries_total")
 	}
 }
+
+// TestListSettlementDeferralsCurrencyFilter pins the LG-542 ?currency=
+// filter on GET /settlement/deferred: single-currency queue,
+// status+currency intersection, unknown/lowercase currency an empty
+// list, and the status validation unchanged when currency is present.
+func TestListSettlementDeferralsCurrencyFilter(t *testing.T) {
+	l := ledger.New()
+	for _, c := range []string{"USD", "EUR"} {
+		if err := l.SetSettlementCutoff(c, "00:00", ""); err != nil {
+			t.Fatalf("SetSettlementCutoff %s: %v", c, err)
+		}
+	}
+	srv := httptest.NewServer(newRouter(l))
+	defer srv.Close()
+
+	ids := func(path string) []string {
+		t.Helper()
+		code, body := getJSON(t, srv.URL+path)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d (%v)", path, code, body)
+		}
+		rows, ok := body["deferrals"].([]any)
+		if !ok {
+			t.Fatalf("GET %s: deferrals = %v, want list", path, body["deferrals"])
+		}
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, r.(map[string]any)["transfer_id"].(string))
+		}
+		return out
+	}
+
+	// Empty table: [] with and without the filter.
+	if got := ids("/settlement/deferred?currency=USD"); len(got) != 0 {
+		t.Fatalf("empty currency list = %v, want []", got)
+	}
+
+	for _, tc := range []struct{ id, currency string }{
+		{"tx-usd-1", "USD"}, {"tx-eur-1", "EUR"}, {"tx-usd-2", "USD"},
+	} {
+		code, _ := postJSON(t, srv.URL+"/entries",
+			`{"debit_account":"alice","credit_account":"funding","amount_cents":100000,"currency":"`+tc.currency+`"}`)
+		if code != http.StatusCreated {
+			t.Fatalf("funding %s: status=%d, want 201", tc.currency, code)
+		}
+		code, body := postJSON(t, srv.URL+"/transfers",
+			`{"transfer_id":"`+tc.id+`","from_account":"alice","to_account":"bob","amount_cents":100,"currency":"`+tc.currency+`","idempotency_key":"k-`+tc.id+`"}`)
+		if code != http.StatusCreated || body["settlement_status"] != "scheduled" {
+			t.Fatalf("transfer %s: status=%d body=%v, want 201 scheduled", tc.id, code, body)
+		}
+	}
+
+	// No parameter: everything, unchanged.
+	if got := ids("/settlement/deferred"); len(got) != 3 {
+		t.Fatalf("unfiltered = %v, want 3 deferrals", got)
+	}
+	// Single currency: only that queue, (window, ID) order.
+	if got := ids("/settlement/deferred?currency=USD"); len(got) != 2 || got[0] != "tx-usd-1" || got[1] != "tx-usd-2" {
+		t.Fatalf("currency=USD = %v, want [tx-usd-1 tx-usd-2]", got)
+	}
+	if got := ids("/settlement/deferred?currency=EUR"); len(got) != 1 || got[0] != "tx-eur-1" {
+		t.Fatalf("currency=EUR = %v, want [tx-eur-1]", got)
+	}
+	// Unknown and lowercase currencies: empty list, not an error.
+	for _, c := range []string{"GBP", "usd"} {
+		if got := ids("/settlement/deferred?currency=" + c); len(got) != 0 {
+			t.Fatalf("currency=%s = %v, want []", c, got)
+		}
+	}
+	// Status + currency intersect.
+	if got := ids("/settlement/deferred?status=scheduled&currency=USD"); len(got) != 2 {
+		t.Fatalf("scheduled+USD = %v, want 2", got)
+	}
+	if got := ids("/settlement/deferred?status=settled&currency=USD"); len(got) != 0 {
+		t.Fatalf("settled+USD = %v, want []", got)
+	}
+	// An invalid status is still 400 with currency present, same text.
+	code, body := getJSON(t, srv.URL+"/settlement/deferred?status=bogus&currency=USD")
+	if code != http.StatusBadRequest || body["error"] != `status must be one of "scheduled", "pending", "settled"` {
+		t.Fatalf("bogus status + currency = %d (%v), want 400 with status text", code, body)
+	}
+}

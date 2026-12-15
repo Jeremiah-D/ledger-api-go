@@ -17519,7 +17519,10 @@ func (s *server) handleSettlementNextWindow(w http.ResponseWriter, r *http.Reque
 // (LG-101): lists the transfers deferred to settlement windows, sorted
 // by (window, transfer ID). The ?status= query parameter filters to one
 // of scheduled, pending, or settled; absent, it lists everything,
-// including settled history.
+// including settled history. The ?currency= query parameter (LG-542)
+// narrows to one currency's cutoff queue — exact, case-sensitive, an
+// unknown currency is an empty list — and intersects with ?status=
+// when both are given, keeping the (window, transfer ID) order.
 func (s *server) handleListSettlementDeferrals(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -17536,7 +17539,21 @@ func (s *server) handleListSettlementDeferrals(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	deferrals := s.ledgerFor(r).DeferredSettlements(statuses...)
+	l := s.ledgerFor(r)
+	deferrals := l.DeferredSettlements(statuses...)
+	if currency := strings.TrimSpace(r.URL.Query().Get("currency")); currency != "" {
+		inCurrency := map[string]bool{}
+		for _, d := range l.DeferredSettlementsByCurrency(currency) {
+			inCurrency[d.TransferID] = true
+		}
+		kept := make([]ledger.SettlementDeferral, 0, len(deferrals))
+		for _, d := range deferrals {
+			if inCurrency[d.TransferID] {
+				kept = append(kept, d)
+			}
+		}
+		deferrals = kept
+	}
 	if deferrals == nil {
 		deferrals = []ledger.SettlementDeferral{}
 	}

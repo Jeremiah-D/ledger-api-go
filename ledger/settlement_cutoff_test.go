@@ -466,3 +466,59 @@ func TestSettlementCutoffSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("restored window query = %+v, want today 17:00 ET", w)
 	}
 }
+
+// TestDeferredSettlementsByCurrency pins the LG-542 per-currency view:
+// exact case-sensitive match, (window, transfer ID) order preserved,
+// settled history included, unknown/lowercase currency an empty
+// non-nil list, and the filter following advance/settle transitions.
+func TestDeferredSettlementsByCurrency(t *testing.T) {
+	l := cutoffTestLedger(t, "17:00", "")
+	if err := l.SetSettlementCutoff("EUR", "09:00", ""); err != nil {
+		t.Fatalf("SetSettlementCutoff EUR: %v", err)
+	}
+	seedBalanceIn(t, l, "payer", 100_000_000, "EUR")
+
+	// Empty table: empty, never nil, for any currency.
+	if got := l.DeferredSettlementsByCurrency("USD"); got == nil || len(got) != 0 {
+		t.Fatalf("empty DeferredSettlementsByCurrency = %v, want non-nil empty", got)
+	}
+
+	// Friday 2026-10-16, both after their cutoffs: EUR waits for
+	// Monday 09:00, the USD pair for Monday 17:00.
+	eurAt := time.Date(2026, 10, 16, 10, 0, 0, 0, time.UTC)
+	if _, err := l.PostTransfer(Transfer{ID: "t-eur", From: "payer", To: "payee", AmountCents: 1000, Currency: "EUR", CreatedAt: eurAt}); err != nil {
+		t.Fatalf("PostTransfer t-eur: %v", err)
+	}
+	usdAt := time.Date(2026, 10, 16, 18, 0, 0, 0, time.UTC)
+	postCutoffTransfer(t, l, "t-usd-b", usdAt)
+	postCutoffTransfer(t, l, "t-usd-a", usdAt)
+
+	usd := l.DeferredSettlementsByCurrency("USD")
+	if len(usd) != 2 || usd[0].TransferID != "t-usd-a" || usd[1].TransferID != "t-usd-b" {
+		t.Fatalf("USD deferrals = %+v, want [t-usd-a t-usd-b] in (window, ID) order", usd)
+	}
+	eur := l.DeferredSettlementsByCurrency("EUR")
+	if len(eur) != 1 || eur[0].TransferID != "t-eur" || eur[0].Currency != "EUR" {
+		t.Fatalf("EUR deferrals = %+v, want [t-eur]", eur)
+	}
+	// Exact match only: lowercase and unknown currencies are empty.
+	for _, c := range []string{"usd", "GBP", ""} {
+		if got := l.DeferredSettlementsByCurrency(c); got == nil || len(got) != 0 {
+			t.Fatalf("DeferredSettlementsByCurrency(%q) = %v, want non-nil empty", c, got)
+		}
+	}
+
+	// Advance both windows open and settle one USD transfer: the
+	// per-currency view follows, settled history included.
+	l.AdvanceSettlementWindows(time.Date(2026, 10, 19, 17, 0, 0, 0, time.UTC))
+	if err := l.SettleDeferredTransfer("t-usd-a", "ops"); err != nil {
+		t.Fatalf("SettleDeferredTransfer: %v", err)
+	}
+	usd = l.DeferredSettlementsByCurrency("USD")
+	if len(usd) != 2 || usd[0].Status != DeferralSettled || usd[1].Status != DeferralPending {
+		t.Fatalf("USD deferrals after settle = %+v, want [settled pending]", usd)
+	}
+	if eur := l.DeferredSettlementsByCurrency("EUR"); len(eur) != 1 || eur[0].Status != DeferralPending {
+		t.Fatalf("EUR deferrals after advance = %+v, want [pending]", eur)
+	}
+}

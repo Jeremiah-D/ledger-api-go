@@ -462,6 +462,28 @@ func (l *Ledger) DeferredSettlements(statuses ...SettlementDeferralStatus) []Set
 	return out
 }
 
+// DeferredSettlementsByCurrency lists settlement deferrals in exactly
+// currency (LG-542): the per-currency half of the DeferredSettlements
+// view, for a settlement desk working one currency's cutoff queue
+// without pulling the whole multi-currency queue to filter
+// client-side. The match is an exact, case-sensitive currency
+// predicate with no normalization (a lowercase "usd" matches nothing);
+// row shape and (window, transfer ID) order are DeferredSettlements' —
+// this only adds the currency predicate, and settled history is
+// included like the unfiltered list. An unknown currency is an empty
+// list, never an error; callers wanting the full list use
+// DeferredSettlements. The result is never nil.
+func (l *Ledger) DeferredSettlementsByCurrency(currency string) []SettlementDeferral {
+	all := l.DeferredSettlements()
+	out := make([]SettlementDeferral, 0, len(all))
+	for _, d := range all {
+		if d.Currency == currency {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // AdvanceSettlementWindows moves every scheduled deferral whose window
 // has opened (window <= now) to pending: the transfer is now in the
 // current settlement run. It returns the advanced transfer IDs, sorted.

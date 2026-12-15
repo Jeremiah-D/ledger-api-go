@@ -11323,7 +11323,9 @@ before — only the settlement flag is decided after the commit.
   "when does this currency settle next" (the window in RFC3339, the
   timezone, and `is_today` — whether it is today's still-open cutoff;
   `404` when the currency has no cutoff). `GET /settlement/deferred`
-  lists deferred transfers (`?status=scheduled|pending|settled`);
+  lists deferred transfers (`?status=scheduled|pending|settled`,
+  `?currency=USD` narrows to one currency's cutoff queue and
+  intersects with `?status=`);
   `POST /settlement/advance` is the window-open tick (moves every
   scheduled deferral whose window opened to `pending`; idempotent);
   `POST /settlement/deferred/{id}/settle` confirms the run processed the
