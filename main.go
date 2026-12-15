@@ -2577,6 +2577,73 @@ func (s *server) handleCreateMandate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
+// handleListMandates implements GET /mandates (LG-541): lists every
+// direct-debit mandate with its effective status (lazy expiry
+// applied), sorted by ID. ?status=active|suspended|cancelled|expired,
+// ?payer=, ?payee=, and ?currency= narrow the list — exact,
+// case-sensitive, no currency normalization, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter. The status filter runs
+// over effective statuses, so a lapsed-but-unswept mandate matches
+// ?status=expired, never ?status=active; any other status value is
+// 400 naming the enum (never an empty list), while an unknown payer,
+// payee, or lowercase currency is an empty list, never 400. Present
+// filters compose as an intersection by mandate ID, ID order kept.
+// The envelope is {"mandates": [...]}, empty is [], never null.
+// Read-only: no audit event, no metrics.
+//
+//	curl -s localhost:8080/mandates
+//	curl -s 'localhost:8080/mandates?status=active&payer=cust-42'
+func (s *server) handleListMandates(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	var lists [][]ledger.Mandate
+	if status := strings.TrimSpace(q.Get("status")); status != "" {
+		byStatus, err := s.ledgerFor(r).ListMandatesByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, suspended, cancelled, or expired"})
+			return
+		}
+		lists = append(lists, byStatus)
+	}
+	if payer := strings.TrimSpace(q.Get("payer")); payer != "" {
+		lists = append(lists, s.ledgerFor(r).ListMandatesByPayer(payer))
+	}
+	if payee := strings.TrimSpace(q.Get("payee")); payee != "" {
+		lists = append(lists, s.ledgerFor(r).ListMandatesByPayee(payee))
+	}
+	if currency := strings.TrimSpace(q.Get("currency")); currency != "" {
+		lists = append(lists, s.ledgerFor(r).ListMandatesByCurrency(currency))
+	}
+	var mandates []ledger.Mandate
+	if len(lists) == 0 {
+		mandates = s.ledgerFor(r).ListMandates()
+	} else {
+		keep := make(map[string]struct{}, len(lists[0]))
+		for _, m := range lists[0] {
+			keep[m.ID] = struct{}{}
+		}
+		for _, list := range lists[1:] {
+			next := make(map[string]struct{}, len(list))
+			for _, m := range list {
+				if _, ok := keep[m.ID]; ok {
+					next[m.ID] = struct{}{}
+				}
+			}
+			keep = next
+		}
+		mandates = make([]ledger.Mandate, 0, len(lists[0]))
+		for _, m := range lists[0] {
+			if _, ok := keep[m.ID]; ok {
+				mandates = append(mandates, m)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mandates": mandates})
+}
+
 // handleGetMandate implements GET /mandates/{id}: the mandate with its
 // effective status (lazy expiry applied). 404 on an unknown mandate.
 func (s *server) handleGetMandate(w http.ResponseWriter, r *http.Request) {
@@ -17699,6 +17766,7 @@ func (s *server) handler() http.Handler {
 	// LG-125: direct-debit mandates — create, debit, per-mandate
 	// reconciliation query, lifecycle, and the expiry sweep.
 	mux.HandleFunc("POST /mandates", s.handleCreateMandate)
+	mux.HandleFunc("GET /mandates", s.handleListMandates)
 	mux.HandleFunc("POST /mandates/expire", s.handleExpireMandates)
 	mux.HandleFunc("GET /mandates/{id}", s.handleGetMandate)
 	mux.HandleFunc("POST /mandates/{id}/debits", s.handleDebitMandate)

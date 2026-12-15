@@ -1658,6 +1658,23 @@ curl -X POST localhost:8080/mandates -d '{
 # 201 {"id":"sub-acme","status":"active",...}
 ```
 
+`GET /mandates` lists the registry — every mandate with its effective
+status (lazy expiry applied), sorted by ID, as
+`{"mandates": [...]}` (empty is `[]`, never `null`). Four optional
+filters narrow it, composing as an intersection: `?status=` (one of
+`active` / `suspended` / `cancelled` / `expired`, matched against the
+effective status, so a lapsed-but-unswept mandate matches
+`?status=expired`, never `?status=active`; any other value is `400`
+naming the enum), `?payer=`, `?payee=`, and `?currency=` (exact,
+case-sensitive, no normalization — an unknown payer/payee or a
+lowercase `usd` is an empty list, never `400`). A single mandate reads
+back at `GET /mandates/{id}`.
+
+```bash
+curl -s 'localhost:8080/mandates?status=active&payer=cust-42'
+curl -s 'localhost:8080/mandates?payee=acme&currency=USD'
+```
+
 `POST /mandates/{id}/debits` pulls under the mandate — the only way to
 debit against it. The mandate gates run first (the mandate must exist
 and be active, the debit's booking timestamp must fall in its validity

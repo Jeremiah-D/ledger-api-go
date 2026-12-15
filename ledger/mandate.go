@@ -113,6 +113,11 @@ var (
 	// frequency is not one of per-day, per-week, or per-month. It is a
 	// 400-class error.
 	ErrInvalidMandateFrequency = errors.New("ledger: invalid mandate frequency")
+	// ErrInvalidMandateStatus is returned by ListMandatesByStatus
+	// when the status is not one of active, suspended, cancelled, or
+	// expired. It is a 400-class error: an unknown lifecycle state is
+	// a bad filter, never an empty list.
+	ErrInvalidMandateStatus = errors.New("ledger: invalid mandate status")
 	// ErrMandateInvalidWindow is returned by CreateMandate when
 	// ValidUntil is zero or not after ValidFrom. A mandate without an
 	// end would authorize pulls forever. It is a 400-class error.
@@ -460,6 +465,94 @@ func (l *Ledger) ListMandates() []Mandate {
 		out = append(out, mandateWithEffectiveStatus(m, now))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ListMandatesByStatus returns the mandates in one lifecycle state
+// (LG-541): the status-filtered half of the ListMandates view, for an
+// operator who wants only the live authorizations or only the lapsed
+// ones without paging the full registry client-side. The filter runs
+// over ListMandates' effective statuses, so a mandate past its
+// ValidUntil that the expiry sweep has not marked yet counts as
+// expired here exactly as it reads everywhere else. The ID order and
+// the non-nil empty slice are ListMandates' — this only adds the
+// status predicate. An unknown status string (including the empty
+// string, which is not a status — callers wanting the full list use
+// ListMandates) is ErrInvalidMandateStatus, 400-class at the HTTP
+// layer; the match is exact and case-sensitive.
+func (l *Ledger) ListMandatesByStatus(status string) ([]Mandate, error) {
+	switch status {
+	case MandateStatusActive, MandateStatusSuspended, MandateStatusCancelled, MandateStatusExpired:
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, suspended, cancelled, or expired)", ErrInvalidMandateStatus, status)
+	}
+	all := l.ListMandates()
+	out := make([]Mandate, 0, len(all))
+	for _, m := range all {
+		if m.Status == status {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// ListMandatesByPayer lists the mandates whose payer is exactly payer
+// (LG-541): the per-payer half of the ListMandates view, for pulling
+// one customer's standing authorizations across every payee and
+// currency without paging the whole registry client-side. The match
+// is an exact, case-sensitive AccountID predicate; effective
+// statuses and ID order are ListMandates' — this only adds the payer
+// predicate. An unknown payer is an empty list, never an error;
+// callers wanting the full list use ListMandates. The result is
+// never nil.
+func (l *Ledger) ListMandatesByPayer(payer string) []Mandate {
+	all := l.ListMandates()
+	out := make([]Mandate, 0, len(all))
+	for _, m := range all {
+		if string(m.Payer) == payer {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ListMandatesByPayee lists the mandates whose payee is exactly payee
+// (LG-541): the per-payee half of the ListMandates view, for pulling
+// one merchant's pull authorizations across every payer and currency
+// without paging the whole registry client-side. The match is an
+// exact, case-sensitive AccountID predicate; effective statuses and
+// ID order are ListMandates' — this only adds the payee predicate. An
+// unknown payee is an empty list, never an error; callers wanting
+// the full list use ListMandates. The result is never nil.
+func (l *Ledger) ListMandatesByPayee(payee string) []Mandate {
+	all := l.ListMandates()
+	out := make([]Mandate, 0, len(all))
+	for _, m := range all {
+		if string(m.Payee) == payee {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ListMandatesByCurrency lists the mandates in exactly currency
+// (LG-541): the per-currency half of the ListMandates view, for
+// grouping authorizations by currency across every payer and payee
+// without pulling the whole registry to filter client-side. The
+// match is an exact, case-sensitive currency predicate with no
+// normalization (a lowercase "usd" matches nothing); effective
+// statuses and ID order are ListMandates' — this only adds the
+// currency predicate. An unknown currency is an empty list, never an
+// error; callers wanting the full list use ListMandates. The result
+// is never nil.
+func (l *Ledger) ListMandatesByCurrency(currency string) []Mandate {
+	all := l.ListMandates()
+	out := make([]Mandate, 0, len(all))
+	for _, m := range all {
+		if m.Currency == currency {
+			out = append(out, m)
+		}
+	}
 	return out
 }
 
