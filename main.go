@@ -16533,9 +16533,29 @@ func (s *server) handleGetPeriodAutoClose(w http.ResponseWriter, r *http.Request
 
 // handleListPeriodAutoCloses implements GET /periods/auto-close: lists
 // every registered auto-close plan, sorted by period.
+// ?status=pending|executed|cancelled|failed (LG-543) narrows the list
+// to one public status — the failed month-end queue to triage, what is
+// still pending, ...; a missing, empty, or whitespace-only value lists
+// everything, any other value (including the internal executing state,
+// which never surfaces through the query surface) is 400 invalid
+// status, never an empty list, and a valid status with no match is
+// {"plans": []}, never null. The envelope is unchanged. Read-only: no
+// audit event, no metrics.
+//
+//	curl -s localhost:8080/periods/auto-close
+//	curl -s 'localhost:8080/periods/auto-close?status=failed'
 func (s *server) handleListPeriodAutoCloses(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+		plans, err := s.ledgerFor(r).PeriodAutoClosePlansByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want pending, executed, cancelled, or failed"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"plans": plans})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"plans": s.ledgerFor(r).PeriodAutoClosePlans()})

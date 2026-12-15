@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,13 @@ var (
 	// ErrAutoCloseNotPending is returned by CancelPeriodAutoClose when
 	// the plan already fired or was cancelled.
 	ErrAutoCloseNotPending = errors.New("ledger: auto-close plan is not pending")
+	// ErrInvalidAutoCloseStatus is returned by
+	// PeriodAutoClosePlansByStatus when the status is not one of
+	// pending, executed, cancelled, or failed. The internal
+	// executing state is deliberately not a valid filter: it never
+	// surfaces through the query methods. 400-class: an unknown
+	// status is a bad filter, never an empty list.
+	ErrInvalidAutoCloseStatus = errors.New("ledger: invalid auto-close plan status")
 )
 
 // PeriodAutoClosePlan is one registered period auto-close plan. Plans are
@@ -197,6 +205,34 @@ func (l *Ledger) PeriodAutoClosePlans() []*PeriodAutoClosePlan {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.periodAutoClosesLocked()
+}
+
+// PeriodAutoClosePlansByStatus returns the plans in one public status
+// (LG-543): the status-filtered half of the PeriodAutoClosePlans view,
+// for the month-end operator who wants only the failed queue to triage
+// (or only what is still pending) without paging every plan
+// client-side. The period-ID order and the non-nil empty slice are
+// PeriodAutoClosePlans' — this only adds the status predicate. Only
+// the four public statuses are valid filters; the internal executing
+// state, the empty string, and any other value are
+// ErrInvalidAutoCloseStatus, 400-class at the HTTP layer, so executing
+// stays unqueryable exactly as the query methods promise. The match is
+// exact and case-sensitive.
+func (l *Ledger) PeriodAutoClosePlansByStatus(status string) ([]*PeriodAutoClosePlan, error) {
+	switch status {
+	case PeriodAutoClosePending, PeriodAutoCloseExecuted,
+		PeriodAutoCloseCancelled, PeriodAutoCloseFailed:
+	default:
+		return nil, fmt.Errorf("%w: %q (want pending, executed, cancelled, or failed)", ErrInvalidAutoCloseStatus, status)
+	}
+	all := l.PeriodAutoClosePlans()
+	out := make([]*PeriodAutoClosePlan, 0, len(all))
+	for _, plan := range all {
+		if plan.Status == status {
+			out = append(out, plan)
+		}
+	}
+	return out, nil
 }
 
 // periodAutoClosePlansLocked is the unlocked variant; callers must hold

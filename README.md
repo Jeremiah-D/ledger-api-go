@@ -2606,7 +2606,14 @@ curl -s -X POST localhost:8080/periods/2026-09/auto-close/cancel
 # 200 {"period":"2026-09","status":"cancelled"}
 curl -s localhost:8080/periods/2026-09/auto-close   # one plan
 curl -s localhost:8080/periods/auto-close            # all plans, sorted
+curl -s 'localhost:8080/periods/auto-close?status=failed'  # one status only
 ```
+
+The list takes an optional `?status=` filter — `pending`, `executed`,
+`cancelled`, or `failed` — so the month-end operator can pull just the
+failed queue (each plan carries its `failure_reason`) or what is still
+pending, in the same period order; an unknown status is a `400` naming
+the four values, and a valid status with no plans is `{"plans": []}`.
 
 With `"closing":true` the fired close books the LG-48 closing entries;
 without it the plan just locks the period. The close instant must be in
