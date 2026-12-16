@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
+	"sort"
 	"time"
 )
 
@@ -141,6 +143,11 @@ var (
 	// dispute is already resolved: resolution is terminal and
 	// irreversible. It is a 409-class error.
 	ErrDisputeAlreadyResolved = errors.New("ledger: dispute is already resolved")
+	// ErrInvalidDisputeStatus is returned by ListDisputesByStatus when
+	// the status is not one of open or resolved. It is a 400-class
+	// error: an unknown lifecycle state is a bad filter, never an
+	// empty list.
+	ErrInvalidDisputeStatus = errors.New("ledger: invalid dispute status")
 )
 
 // Dispute is one payer-initiated chargeback-style claim against a
@@ -479,6 +486,54 @@ func (l *Ledger) GetDispute(id string) (Dispute, bool) {
 	defer l.mu.RUnlock()
 	d, ok := l.disputes[id]
 	return d, ok
+}
+
+// ListDisputes returns every dispute (LG-551), sorted by
+// (CreatedAt, ID) so the chargeback queue reads oldest-first — the
+// order an operator works it in — with ID breaking same-instant
+// ties deterministically. The records are copies; mutating the
+// result never touches the ledger. The result is never nil: an
+// empty ledger yields an empty slice.
+func (l *Ledger) ListDisputes() []Dispute {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]Dispute, 0, len(l.disputes))
+	for _, d := range l.disputes {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ListDisputesByStatus returns the disputes in one lifecycle state
+// (LG-551): the status-filtered half of the ListDisputes view, for
+// pulling the open chargeback queue (or the resolved history)
+// without paging the full registry client-side. The
+// (CreatedAt, ID) order and the non-nil empty slice are
+// ListDisputes' — this only adds the status predicate. An unknown
+// status string (including the empty string, which is not a
+// status — callers wanting the full list use ListDisputes) is
+// ErrInvalidDisputeStatus, 400-class at the HTTP layer; the match
+// is exact and case-sensitive.
+func (l *Ledger) ListDisputesByStatus(status string) ([]Dispute, error) {
+	switch status {
+	case DisputeStatusOpen, DisputeStatusResolved:
+	default:
+		return nil, fmt.Errorf("%w: %q (want open or resolved)", ErrInvalidDisputeStatus, status)
+	}
+	all := l.ListDisputes()
+	out := make([]Dispute, 0, len(all))
+	for _, d := range all {
+		if d.Status == status {
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
 
 // pruneDisputeKeysLocked evicts dispute-raise idempotency keys older

@@ -4159,6 +4159,11 @@ Endpoints:
   Returns `200` with the resolved dispute; `404` on an unknown ID;
   `409` when the dispute is already resolved (resolution is terminal).
 - `GET /disputes/{id}` — read the dispute with its current status.
+- `GET /disputes` — list every dispute oldest-first
+  (`(created_at, id)` order) in a `{"disputes": [...]}` envelope
+  (empty is `[]`, never null). `?status=open|resolved` narrows the
+  list to the open chargeback queue or the resolved history; any
+  other status value is `400`.
 
 Error mapping follows the ledger's conventions: `400` for malformed
 requests (empty IDs, non-positive amount, unknown reason code, amount

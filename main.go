@@ -4090,6 +4090,39 @@ func (s *server) handleAdjudicateRepresentment(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleListDisputes implements GET /disputes (LG-551): lists every
+// transfer dispute oldest-first ((created_at, id) order, the order
+// an operator works the chargeback queue in). ?status=open|resolved
+// narrows the list — exact, case-sensitive, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter. Any other status value
+// is 400 naming the enum (never an empty list). The envelope is
+// {"disputes": [...]}, empty is [], never null. Read-only: no audit
+// event, no metrics. The API-key scope gate needs read:ledger for
+// every GET, so the bare list is covered exactly like
+// GET /disputes/{id} (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/disputes
+//	curl -s 'localhost:8080/disputes?status=open'
+func (s *server) handleListDisputes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	var disputes []ledger.Dispute
+	if status == "" {
+		disputes = s.ledgerFor(r).ListDisputes()
+	} else {
+		byStatus, err := s.ledgerFor(r).ListDisputesByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want open or resolved"})
+			return
+		}
+		disputes = byStatus
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"disputes": disputes})
+}
+
 // handleGetDispute implements GET /disputes/{id}: the dispute with its
 // current status (open until ResolveDispute moves it to resolved).
 // 404 on an unknown dispute ID.
@@ -17944,6 +17977,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /disputes/{id}/resolve", s.handleResolveDispute)
 	mux.HandleFunc("POST /disputes/{id}/representment", s.handleSubmitRepresentment)
 	mux.HandleFunc("POST /disputes/{id}/adjudicate", s.handleAdjudicateRepresentment)
+	mux.HandleFunc("GET /disputes", s.handleListDisputes)
 	mux.HandleFunc("GET /disputes/{id}", s.handleGetDispute)
 	mux.HandleFunc("POST /term-deposits", s.handleOpenTermDeposit)
 	mux.HandleFunc("POST /term-deposits/sweep", s.handleSweepTermDeposits)
