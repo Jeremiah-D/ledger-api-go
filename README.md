@@ -3210,6 +3210,9 @@ curl -s -X POST localhost:8080/entries \
 # 201 — books the principal plus an 800-cent withholding leg to tax-payable
 curl -s localhost:8080/rules
 # {"rules":[{...}],"rule_version":1}
+curl -s 'localhost:8080/rules?enabled=true'
+# only the rules currently in effect; ?enabled=false lists the disabled
+# ones, any other value is 400, and rule_version stays the full-set counter
 curl -s -X DELETE localhost:8080/rules/tax-withholding
 # {"deleted":true,"rule_version":2}
 ```

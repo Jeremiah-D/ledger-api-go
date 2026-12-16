@@ -302,6 +302,22 @@ func (l *Ledger) JournalRules() []JournalRule {
 	return l.journalRulesLocked()
 }
 
+// JournalRulesByEnabled returns the installed journal rules whose
+// Enabled flag equals enabled, sorted by rule ID. The returned rules
+// are copies; a filter with no match returns a non-nil empty slice,
+// never nil, so callers can marshal it as [] rather than null.
+func (l *Ledger) JournalRulesByEnabled(enabled bool) []JournalRule {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]JournalRule, 0)
+	for _, r := range l.journalRulesLocked() {
+		if r.Enabled == enabled {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // journalRulesLocked returns every installed rule, sorted by rule ID, as
 // copies. Callers must hold l.mu; the read lock suffices. The snapshot
 // export calls this directly so the config record is deterministic.

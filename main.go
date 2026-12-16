@@ -16046,14 +16046,38 @@ func (s *server) handleDeleteJournalRule(w http.ResponseWriter, r *http.Request)
 
 // handleListJournalRules implements GET /rules: lists the installed
 // automatic journaling rules, sorted by rule ID, with the rule-set
-// mutation counter.
+// mutation counter. The optional ?enabled= narrows the list to the
+// rules currently in effect (true) or the disabled ones (false), so
+// an operator auditing which rules are live need not pull the full
+// set and filter client-side. A missing, empty, or whitespace-only
+// value means no filtering; any other value is 400 invalid enabled
+// (never silently the full set), and a valid filter with no match
+// is {"rules": []}, never null. rule_version stays the full-set
+// mutation counter and does not change with the filter. Read-only:
+// no audit event, no metrics.
+//
+//	curl -s localhost:8080/rules
+//	curl -s 'localhost:8080/rules?enabled=true'
 func (s *server) handleListJournalRules(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	enabled := strings.TrimSpace(r.URL.Query().Get("enabled"))
+	var rules []ledger.JournalRule
+	switch enabled {
+	case "":
+		rules = s.ledgerFor(r).JournalRules()
+	case "true":
+		rules = s.ledgerFor(r).JournalRulesByEnabled(true)
+	case "false":
+		rules = s.ledgerFor(r).JournalRulesByEnabled(false)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid enabled: want true or false"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rules":        s.ledgerFor(r).JournalRules(),
+		"rules":        rules,
 		"rule_version": s.ledgerFor(r).JournalRuleVersion(),
 	})
 }
