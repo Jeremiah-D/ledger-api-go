@@ -4498,6 +4498,15 @@ account, amount, currency, an external destination reference
 optional idempotency key (own namespace, honors
 `LEDGER_IDEMPOTENCY_TTL`).
 
+`GET /payouts` lists every instruction sorted by ID in a
+`{"payouts": [...]}` envelope (empty is `[]`, never null);
+`?status=draft|approved|submitted|settled|failed|cancelled|expired|returned|reversed`
+narrows it to one lifecycle state — the maker-checker queues
+(`draft` awaiting a checker, `approved` awaiting submit) are one
+query away — and any other status value is `400`, never an empty
+list. The list is read-only and never triggers lazy expiry: a
+lapsed approval still reads `approved` until swept.
+
 Approval (`POST /payouts/{id}/approve`) runs maker-checker against the
 LG-42 dual-control review threshold: at or above the payee's threshold
 the approver must differ from the maker (`403` otherwise); below it any

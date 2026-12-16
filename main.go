@@ -4490,6 +4490,40 @@ func (s *server) handleCreatePayout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, p)
 }
 
+// handleListPayouts implements GET /payouts (LG-552): lists every
+// payout instruction sorted by ID. ?status=draft|approved|submitted|
+// settled|failed|cancelled|expired|returned|reversed narrows the
+// list — exact, case-sensitive, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter. Any other status value is 400
+// naming the enum (never an empty list). The envelope is
+// {"payouts": [...]}, empty is [], never null. Read-only: no audit
+// event, no metrics, and no ExpirePayouts lazy expiry — a lapsed
+// approval still reads approved until swept. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is covered
+// exactly like GET /payouts/{id} (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/payouts
+//	curl -s 'localhost:8080/payouts?status=draft'
+func (s *server) handleListPayouts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	var payouts []ledger.PayoutInstruction
+	if status == "" {
+		payouts = s.ledgerFor(r).Payouts()
+	} else {
+		byStatus, err := s.ledgerFor(r).PayoutsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want draft, approved, submitted, settled, failed, cancelled, expired, returned, or reversed"})
+			return
+		}
+		payouts = byStatus
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"payouts": payouts})
+}
+
 // handleGetPayout implements GET /payouts/{id}: returns the instruction.
 // An unknown payout returns 404.
 func (s *server) handleGetPayout(w http.ResponseWriter, r *http.Request) {
@@ -17988,6 +18022,7 @@ func (s *server) handler() http.Handler {
 	// LG-140: payout instruction lifecycle — draft -> approved ->
 	// submitted -> settled | failed, with cancel from draft/approved.
 	mux.HandleFunc("POST /payouts", s.handleCreatePayout)
+	mux.HandleFunc("GET /payouts", s.handleListPayouts)
 	mux.HandleFunc("GET /payouts/{id}", s.handleGetPayout)
 	mux.HandleFunc("POST /payouts/{id}/approve", s.handleApprovePayout)
 	mux.HandleFunc("POST /payouts/{id}/submit", s.handleSubmitPayout)

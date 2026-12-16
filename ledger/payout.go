@@ -152,6 +152,12 @@ var (
 	// ErrEmptyPayoutFailReason is returned when failing a payout
 	// without a reason: a failed instruction must say why.
 	ErrEmptyPayoutFailReason = errors.New("ledger: payout fail reason must not be empty")
+	// ErrInvalidPayoutStatus is returned by PayoutsByStatus when the
+	// status is not one of draft, approved, submitted, settled,
+	// failed, cancelled, expired, returned, or reversed. It is a
+	// 400-class error: an unknown lifecycle state is a bad filter,
+	// never an empty list.
+	ErrInvalidPayoutStatus = errors.New("ledger: invalid payout status")
 )
 
 // PayoutInstruction is one operator-driven payout: money leaving the
@@ -394,6 +400,37 @@ func (l *Ledger) Payouts() []PayoutInstruction {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// PayoutsByStatus returns the payout instructions in one lifecycle
+// state (LG-552): the status-filtered half of the Payouts view, for
+// the maker-checker operator queues — drafts awaiting a checker,
+// approved instructions awaiting submit — without paging the full
+// registry client-side. The ID order and the non-nil empty slice are
+// Payouts' — this only adds the status predicate, and it is
+// read-only: it never triggers the ExpirePayouts lazy expiry, so an
+// approved instruction past its ExpiresAt still reads approved here
+// until a sweep or a submit attempt marks it. An unknown status
+// string (including the empty string, which is not a status —
+// callers wanting the full list use Payouts) is
+// ErrInvalidPayoutStatus, 400-class at the HTTP layer; the match is
+// exact and case-sensitive, so returned and reversed never blur.
+func (l *Ledger) PayoutsByStatus(status string) ([]PayoutInstruction, error) {
+	switch status {
+	case PayoutDraft, PayoutApproved, PayoutSubmitted, PayoutSettled,
+		PayoutFailed, PayoutCancelled, PayoutExpired, PayoutReturned,
+		PayoutReversed:
+	default:
+		return nil, fmt.Errorf("%w: %q (want draft, approved, submitted, settled, failed, cancelled, expired, returned, or reversed)", ErrInvalidPayoutStatus, status)
+	}
+	all := l.Payouts()
+	out := make([]PayoutInstruction, 0, len(all))
+	for _, p := range all {
+		if p.Status == status {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // ApprovePayout moves a draft instruction to approved, recording the
