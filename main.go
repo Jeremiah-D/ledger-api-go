@@ -13774,12 +13774,28 @@ func (s *server) handleAddDenylist(w http.ResponseWriter, r *http.Request) {
 
 // handleListDenylist implements GET /denylist: lists every sanctions-list
 // row, exact entries first then prefix patterns, each sorted by value.
+// The optional ?prefix=true|false narrows the list to one kind — prefix
+// patterns (the widest-blast-radius rows) or exact account IDs — for
+// kind-specific audit; absent or blank lists everything. Unlike DELETE's
+// lenient ?prefix= parsing, any other value is 400: a mistyped audit
+// filter must fail loudly, not silently return the wrong kind.
 func (s *server) handleListDenylist(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	entries := s.ledgerFor(r).Denylist()
+	var entries []ledger.DenylistEntry
+	switch strings.TrimSpace(r.URL.Query().Get("prefix")) {
+	case "":
+		entries = s.ledgerFor(r).Denylist()
+	case "true":
+		entries = s.ledgerFor(r).DenylistByPrefix(true)
+	case "false":
+		entries = s.ledgerFor(r).DenylistByPrefix(false)
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid prefix (want true or false)"})
+		return
+	}
 	if entries == nil {
 		entries = []ledger.DenylistEntry{}
 	}

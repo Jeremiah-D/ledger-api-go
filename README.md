@@ -3424,7 +3424,10 @@ receipt, dup, err := l.AllocateCost("platform-fee", 10000, "USD")
 Opt-in sanctions/denylist: exact account IDs and prefix patterns whose
 accounts may not move money (fintech compliance — sanctions screening on
 every money movement). Manage with `POST /denylist` (`{"account": "<id>"}`
-or `{"prefix": "<prefix>"}`), `GET /denylist`, `DELETE /denylist/{value}`
+or `{"prefix": "<prefix>"}`), `GET /denylist` (optional
+`?prefix=true|false` narrows the list to prefix patterns or exact
+account IDs for kind-specific audit; any other value is `400`),
+`DELETE /denylist/{value}`
 (`?prefix=true` for patterns), and `POST /denylist/import` for loading a
 sanctions feed in one atomic batch (already-listed rows are skipped, a
 malformed row aborts the whole import). The operator identity comes from

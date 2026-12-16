@@ -201,6 +201,22 @@ func (l *Ledger) Denylist() []DenylistEntry {
 	return l.denylistLocked()
 }
 
+// DenylistByPrefix returns only the entries of one kind: prefix patterns
+// when prefix is true, exact account IDs when false. It is the audit
+// view for the widest-blast-radius rows — a prefix pattern stops a whole
+// namespace, so operators need to list patterns without wading through
+// exact rows (and vice versa). Order matches Denylist (value-sorted
+// within the kind); the result is never nil.
+func (l *Ledger) DenylistByPrefix(prefix bool) []DenylistEntry {
+	out := make([]DenylistEntry, 0)
+	for _, e := range l.Denylist() {
+		if e.Prefix == prefix {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // denylistLocked lists the entries. Callers must hold l.mu (either lock
 // suffices; nothing is mutated).
 func (l *Ledger) denylistLocked() []DenylistEntry {
