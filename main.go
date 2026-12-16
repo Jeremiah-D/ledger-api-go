@@ -18639,25 +18639,60 @@ func (s *server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 // state (LG-547) — the still usable active keys, the revoked or
 // expired cleanup queue — matched on the server's lazy predicate, so
 // a key past its expiry reads as expired, never active, and a key
-// both revoked and expired reads as revoked only; a missing, empty,
-// or whitespace-only value lists everything, any other value is 400
-// invalid status (never an empty list), and a valid status with no
-// match is {"keys": []}, never null. The envelope is unchanged.
-// Read-only: no audit event, no metrics.
+// both revoked and expired reads as revoked only. The optional
+// ?scope= narrows it to the keys that effectively grant one scope
+// (LG-549) — matched on HasScope, so admin:keys holders appear
+// under every scope even though only admin:keys is stored on them,
+// while ?scope=admin:keys matches admin holders only. The two
+// filters intersect by key ID; status is validated first, so a
+// request with both invalid keeps the status error. For either
+// filter a missing, empty, or whitespace-only value means no
+// filtering, any other unknown value is 400 (never an empty list),
+// and a valid filter with no match is {"keys": []}, never null. The
+// envelope is unchanged. Read-only: no audit event, no metrics.
 //
 //	curl -s localhost:8080/api-keys
 //	curl -s 'localhost:8080/api-keys?status=active'
+//	curl -s 'localhost:8080/api-keys?scope=write:transfer'
 func (s *server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
-	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
-		keys, err := s.ledgerFor(r).ListAPIKeysByStatus(status)
+	q := r.URL.Query()
+	status := strings.TrimSpace(q.Get("status"))
+	scope := strings.TrimSpace(q.Get("scope"))
+	var keys []*ledger.APIKey
+	if status != "" {
+		var err error
+		keys, err = s.ledgerFor(r).ListAPIKeysByStatus(status)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
-		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"keys": s.ledgerFor(r).ListAPIKeys()})
+	if scope != "" {
+		scoped, err := s.ledgerFor(r).ListAPIKeysByScope(scope)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if status == "" {
+			keys = scoped
+		} else {
+			inScope := make(map[string]bool, len(scoped))
+			for _, k := range scoped {
+				inScope[k.ID] = true
+			}
+			both := make([]*ledger.APIKey, 0, len(keys))
+			for _, k := range keys {
+				if inScope[k.ID] {
+					both = append(both, k)
+				}
+			}
+			keys = both
+		}
+	}
+	if keys == nil {
+		keys = s.ledgerFor(r).ListAPIKeys()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
 }
 
 // handleGetAPIKey implements GET /api-keys/{id}. Requires admin:keys.

@@ -12693,9 +12693,15 @@ anonymous-operator flow:
   keys for a security audit, or the revoked/expired cleanup queue —
   matched on the server's lazy predicate, so a key past its expiry
   reads as expired, never active, and a key both revoked and expired
-  reads as revoked only. A missing or empty value lists everything,
-  any other value is `400`, and a valid status with no match is
-  `{"keys": []}`.
+  reads as revoked only. The optional `?scope=` narrows it to the
+  keys that effectively grant one scope (LG-549) — matched on
+  `HasScope`, so `admin:keys` holders appear under every scope even
+  though only `admin:keys` is stored on them (filtering the stored
+  scopes array would hide exactly the most dangerous keys), while
+  `?scope=admin:keys` matches admin holders only; the two filters
+  intersect, with status validated first. For either filter a
+  missing or empty value lists everything, any other unknown value
+  is `400`, and a valid filter with no match is `{"keys": []}`.
 - `ledger.ReviseAPIKey(id, patch)` revises a live key's attributes in
   place — name, scopes, expiry, per-minute rate limit — without
   revoke-and-recreate: the key keeps its identity and its secret (a

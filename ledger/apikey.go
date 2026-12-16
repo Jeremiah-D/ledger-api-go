@@ -491,6 +491,34 @@ func (l *Ledger) ListAPIKeysByStatus(status string) ([]*APIKey, error) {
 	return out, nil
 }
 
+// ListAPIKeysByScope returns the public records of the keys that
+// effectively grant one scope (LG-549): the scope-filtered half of
+// the ListAPIKeys view, for a credential audit that asks "which keys
+// can actually write transfers?" The match is on effective
+// permission, not the stored scope list: HasScope treats admin:keys
+// as implying every scope, so an admin key appears under
+// write:transfer and read:ledger even though neither is stored on
+// it — filtering the scopes array client-side would hide exactly
+// the most dangerous keys. Conversely ?scope=admin:keys matches
+// only admin holders. The creation order, the secret stripping, and
+// the non-nil empty slice are ListAPIKeys' — this only adds the
+// HasScope predicate. A scope outside the closed set (including the
+// empty string, which is not a scope — callers wanting the full
+// list use ListAPIKeys) is ErrInvalidAPIKeyScope, 400-class at the
+// HTTP layer; the match is exact and case-sensitive.
+func (l *Ledger) ListAPIKeysByScope(scope string) ([]*APIKey, error) {
+	if !IsValidAPIKeyScope(scope) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidAPIKeyScope, scope)
+	}
+	out := make([]*APIKey, 0)
+	for _, k := range l.ListAPIKeys() {
+		if k.HasScope(scope) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
 // apiKeySnapshot is the serializable form of an API key for snapshot
 // round-trips: the hash travels (authentication keeps working after a
 // restore), the secret never does (it was shown once and is

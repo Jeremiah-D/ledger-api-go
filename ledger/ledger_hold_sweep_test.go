@@ -57,12 +57,14 @@ func TestHoldSweeperExpiresLapsedHolds(t *testing.T) {
 	}
 	defer sw.Stop()
 
-	// Wait for both the status flip and the sweeper's counter: the sweep
-	// marks the hold expired before incrementing ExpiredTotal, so
-	// observing only the status can race the counter update.
+	// Wait for the status flip, the sweeper's counter, and the
+	// callback: sweepOnce marks the hold expired, then increments
+	// ExpiredTotal, then fires onSweep, so observing any prefix can
+	// race the steps after it (under full-suite load the goroutine
+	// can be descheduled between the counter and the callback).
 	waitFor(t, 5*time.Second, "sweeper to expire the lapsed hold", func() bool {
 		h, ok := l.GetHold("old")
-		return ok && h.Status == HoldStatusExpired && sw.ExpiredTotal() == 1
+		return ok && h.Status == HoldStatusExpired && sw.ExpiredTotal() == 1 && callbacks.Load() > 0
 	})
 
 	if h, _ := l.GetHold("fresh"); h.Status != HoldStatusActive {
