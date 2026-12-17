@@ -3883,6 +3883,13 @@ audit event (`previous`/`current` sweep interval in milliseconds; the
 survive a restart — the env value governs the next start. Expiry itself
 stays lazy by predicate: the sweep only decides when the `hold_expire`
 audit event and the `hold_expired` outbox event become visible.
+`GET /holds` lists every hold in ID order as `{"holds": [...]}`
+(empty is `[]`, never null); `?status=active|captured|released|expired`
+and `?account=` each narrow the list and compose as an intersection —
+an unknown status is `400` naming the enum, an unknown account is an
+empty list, and the read never sweeps, so an active hold past its
+`expires_at` reads `expired` — expiry is lazy — while the stored
+record stays active until the expire sweep marks it.
 
 Holds are off-journal by design: they create no journal rows, no
 audit-chain links, and no ledger-version bumps (only the capture, which

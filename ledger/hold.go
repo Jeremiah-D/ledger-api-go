@@ -3,6 +3,7 @@ package ledger
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -119,6 +120,11 @@ var (
 	// used as a journal entry ID (captures journal their settlement
 	// entry under the capture ID, so the namespaces must not collide).
 	ErrCaptureIDConflict = errors.New("ledger: capture ID already used as a journal entry ID")
+	// ErrInvalidHoldStatus is returned by HoldsByStatus when the
+	// status is not one of active, captured, released, or expired.
+	// It is a 400-class error: an unknown lifecycle state is a bad
+	// filter, never an empty list.
+	ErrInvalidHoldStatus = errors.New("ledger: invalid hold status")
 )
 
 // Hold is one funds-authorization reservation on an account.
@@ -445,6 +451,83 @@ func (l *Ledger) GetHold(id string) (Hold, bool) {
 	defer l.mu.RUnlock()
 	h, ok := l.holds[id]
 	return h, ok
+}
+
+// ListHolds returns every authorization hold sorted by ID (LG-556):
+// the operator inventory of pre-authorization reservations — how much
+// is frozen, on which accounts, and which holds are still active —
+// without knowing each hold ID up front. Rows are copies (Hold is a
+// plain value, so a copy shares nothing with the registry). An active
+// hold whose ExpiresAt has passed reads as expired in the copy —
+// expiry is lazy by predicate, exactly as activeHoldLocked and
+// ExpireHoldsAt treat it (expired once now >= ExpiresAt). The
+// normalization is copy-only: the stored record is never mutated by a
+// read, so the sweep (ExpireHolds) still owns the real transition,
+// its audit event, and its outbox events. GetHold, by contrast,
+// returns the stored status verbatim; the list view is the operator
+// inventory, so it reports the effective status. The empty registry
+// is a non-nil empty slice. Read-only: it never captures, releases,
+// or expires anything and emits no audit event.
+func (l *Ledger) ListHolds() []Hold {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now()
+	out := make([]Hold, 0, len(l.holds))
+	for _, h := range l.holds {
+		if h.Status == HoldStatusActive && !now.Before(h.ExpiresAt) {
+			h.Status = HoldStatusExpired
+		}
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// HoldsByStatus returns the holds in one lifecycle state (LG-556):
+// the status-filtered half of the ListHolds view, for the operator
+// queues — active reservations still holding funds, captured settled,
+// released dropped, expired lapsed — without paging the full registry
+// client-side. The ID order, copies, lazy-expiry normalization (an
+// active hold past its ExpiresAt matches expired, not active), and
+// non-nil empty slice are ListHolds' — this only adds the status
+// predicate. An unknown status string (including the empty string,
+// which is not a status — callers wanting the full list use
+// ListHolds) is ErrInvalidHoldStatus, 400-class at the HTTP layer;
+// the match is exact and case-sensitive.
+func (l *Ledger) HoldsByStatus(status string) ([]Hold, error) {
+	switch status {
+	case HoldStatusActive, HoldStatusCaptured, HoldStatusReleased, HoldStatusExpired:
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, captured, released, or expired)", ErrInvalidHoldStatus, status)
+	}
+	all := l.ListHolds()
+	out := make([]Hold, 0, len(all))
+	for _, h := range all {
+		if h.Status == status {
+			out = append(out, h)
+		}
+	}
+	return out, nil
+}
+
+// HoldsByAccount returns the holds placed on exactly account
+// (LG-556): the per-account half of the ListHolds view, for pulling
+// one cardholder's reservations across lifecycle states without
+// paging the full registry client-side. The match is an exact,
+// case-sensitive comparison against the hold's Account — an internal
+// AccountID, so no normalization applies. The ID order, copies,
+// lazy-expiry normalization, and non-nil empty slice are ListHolds'
+// — this only adds the account predicate. An unknown account is an
+// empty, non-nil slice, never an error.
+func (l *Ledger) HoldsByAccount(account string) []Hold {
+	all := l.ListHolds()
+	out := make([]Hold, 0, len(all))
+	for _, h := range all {
+		if string(h.Account) == account {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // Release drops the hold with the given ID without settling anything,

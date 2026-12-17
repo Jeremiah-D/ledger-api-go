@@ -3804,6 +3804,78 @@ func (s *server) handleReleaseHold(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h)
 }
 
+// handleListHolds implements GET /holds (LG-556): lists every
+// authorization hold sorted by ID, the operator inventory of
+// pre-authorization reservations — how much is frozen, on which
+// accounts, and which holds are still active.
+// ?status=active|captured|released|expired narrows the list — exact,
+// case-sensitive, TrimSpace'd; missing, empty, or whitespace-only
+// means no filter. Any other status value is 400 naming the enum
+// (never an empty list). ?account= narrows to one account's holds
+// (exact, case-sensitive internal AccountID, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter, an unknown account is
+// an empty list, never 404) and composes with ?status= as an
+// intersection by hold ID, keeping ID order. The envelope is
+// {"holds": [...]}, empty is [], never null. An active hold past its
+// expires_at reads expired — expiry is lazy, as in the
+// available-balance predicate — but the read never sweeps: the stored
+// record keeps its active status (and no audit event lands) until
+// POST /holds/expire or the background sweeper marks it. Read-only
+// otherwise: no audit event, no metrics. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/holds
+//	curl -s 'localhost:8080/holds?status=active&account=card-42'
+func (s *server) handleListHolds(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	// Each present filter contributes one ID-ordered list; the answer
+	// is their intersection by hold ID, in the first list's order
+	// (the term-deposit status/account composition precedent). The
+	// status list already carries the lazy-expiry normalization, so
+	// the intersection filters on the effective status.
+	var lists [][]ledger.Hold
+	if status != "" {
+		byStatus, err := s.ledgerFor(r).HoldsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, captured, released, or expired"})
+			return
+		}
+		lists = append(lists, byStatus)
+	}
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).HoldsByAccount(account))
+	}
+	var holds []ledger.Hold
+	if len(lists) == 0 {
+		holds = s.ledgerFor(r).ListHolds()
+	} else {
+		holds = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, h := range other {
+				keep[h.ID] = struct{}{}
+			}
+			next := make([]ledger.Hold, 0, len(holds))
+			for _, h := range holds {
+				if _, ok := keep[h.ID]; ok {
+					next = append(next, h)
+				}
+			}
+			holds = next
+		}
+	}
+	if holds == nil {
+		holds = []ledger.Hold{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"holds": holds})
+}
+
 // handleExpireHolds implements POST /holds/expire: the operator-facing
 // sweep that marks every hold whose ExpiresAt has passed as expired and
 // reports how many were marked. Expiry is lazy — expired holds already
@@ -18155,6 +18227,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /aging", s.handleAging)
 	mux.HandleFunc("GET /liquidity/intraday", s.handleIntradayLiquidity)
 	mux.HandleFunc("POST /holds", s.handleCreateHold)
+	mux.HandleFunc("GET /holds", s.handleListHolds)
 	mux.HandleFunc("POST /holds/expire", s.handleExpireHolds)
 	// LG-185: settlement-SLA clock evaluation — the operator-facing
 	// sweep that fires breaches for watches past their rail's
