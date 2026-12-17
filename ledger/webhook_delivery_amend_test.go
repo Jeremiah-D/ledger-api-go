@@ -47,6 +47,12 @@ func deliveryAmendTestLedger(t *testing.T, d *WebhookDispatcher) (*Ledger, *Audi
 		t.Fatalf("NewOutbox: %v", err)
 	}
 	t.Cleanup(func() { _ = ob.Close() })
+	// Close is idempotent, so this is safe for callers that close the
+	// log themselves to read the trail. Without it the async writer
+	// can still be creating the audit file (the construction-time
+	// audit_signing_disabled event) while TempDir cleanup removes
+	// the tree, failing the test with "directory not empty".
+	t.Cleanup(func() { _ = al.Close() })
 	return New(WithAuditLog(al), WithOutbox(ob), WithWebhooks(d)), al, auditDir
 }
 
