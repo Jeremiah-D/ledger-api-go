@@ -86,6 +86,11 @@ var (
 	// "failed". 400-class: an unknown run outcome is a bad filter,
 	// never an empty list.
 	ErrInvalidScheduleRunStatus = errors.New("ledger: invalid schedule run status")
+	// ErrInvalidScheduleStatus is returned by
+	// ListTransferSchedulesByStatus when the status is not one of
+	// active, paused, cancelled, or completed. 400-class: an unknown
+	// lifecycle state is a bad filter, never an empty list.
+	ErrInvalidScheduleStatus = errors.New("ledger: invalid schedule status")
 )
 
 // ScheduleStatus is the lifecycle state of a TransferSchedule.
@@ -491,6 +496,52 @@ func (l *Ledger) GetTransferSchedule(id string) (TransferSchedule, error) {
 		return TransferSchedule{}, ErrScheduleNotFound
 	}
 	return *sched, nil
+}
+
+// ListTransferSchedules returns every transfer schedule sorted by ID
+// (LG-554): the operator inventory of recurring payment plans — which
+// plans are still active, which are held, which are terminal — without
+// knowing each plan ID up front. Rows are defensive copies, so a caller
+// mutating a returned schedule cannot reach the registry. The empty
+// registry is a non-nil empty slice. Read-only: it never fires, pauses,
+// or completes anything, so an active plan past its EndsAt still reads
+// active here until a sweep moves it.
+func (l *Ledger) ListTransferSchedules() []TransferSchedule {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]TransferSchedule, 0, len(l.schedules))
+	for _, sched := range l.schedules {
+		out = append(out, *sched)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ListTransferSchedulesByStatus returns the transfer schedules in one
+// lifecycle state (LG-554): the status-filtered half of the
+// ListTransferSchedules view, for the operator queues — active plans
+// still firing, paused plans awaiting a resume decision, terminal
+// cancelled/completed plans — without paging the full registry
+// client-side. The ID order, defensive copies, and non-nil empty slice
+// are ListTransferSchedules' — this only adds the status predicate. An
+// unknown status string (including the empty string, which is not a
+// status — callers wanting the full list use ListTransferSchedules) is
+// ErrInvalidScheduleStatus, 400-class at the HTTP layer; the match is
+// exact and case-sensitive.
+func (l *Ledger) ListTransferSchedulesByStatus(status string) ([]TransferSchedule, error) {
+	switch ScheduleStatus(status) {
+	case ScheduleActive, SchedulePaused, ScheduleCancelled, ScheduleCompleted:
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, paused, cancelled, or completed)", ErrInvalidScheduleStatus, status)
+	}
+	all := l.ListTransferSchedules()
+	out := make([]TransferSchedule, 0, len(all))
+	for _, sched := range all {
+		if string(sched.Status) == status {
+			out = append(out, sched)
+		}
+	}
+	return out, nil
 }
 
 // PauseTransferSchedule holds an active schedule: SweepDue skips it until

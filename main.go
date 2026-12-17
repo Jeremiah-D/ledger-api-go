@@ -3194,6 +3194,46 @@ func (s *server) handleGetTransferFeeSplit(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, detail)
 }
 
+// handleListTransferSchedules implements GET /transfer-schedules
+// (LG-554): lists every recurring transfer plan sorted by ID, the
+// operator inventory of which plans are still firing and which are
+// held or terminal. ?status=active|paused|cancelled|completed narrows
+// the list — exact, case-sensitive, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter. Any other status value is 400
+// naming the enum (never an empty list). The envelope is
+// {"transfer_schedules": [...]}, empty is [], never null, and each row
+// is the same record GET /transfer-schedules/{id} returns. Read-only:
+// no audit event, no metrics, and no sweep — an active plan past its
+// ends_at still reads active until a sweep completes it. The API-key
+// scope gate needs read:ledger for every GET, so the bare list is
+// covered exactly like GET /transfer-schedules/{id} (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/transfer-schedules
+//	curl -s 'localhost:8080/transfer-schedules?status=paused'
+func (s *server) handleListTransferSchedules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	var schedules []ledger.TransferSchedule
+	if status == "" {
+		schedules = s.ledgerFor(r).ListTransferSchedules()
+	} else {
+		var err error
+		schedules, err = s.ledgerFor(r).ListTransferSchedulesByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, paused, cancelled, or completed"})
+			return
+		}
+	}
+	if schedules == nil {
+		schedules = []ledger.TransferSchedule{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"transfer_schedules": schedules})
+}
+
 // handleGetTransferSchedule implements GET /transfer-schedules/{id}.
 func (s *server) handleGetTransferSchedule(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -18003,6 +18043,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /transfers/{id}/reject", s.handleRejectTransferReview)
 	mux.HandleFunc("GET /transfers/{id}/fee-split", s.handleGetTransferFeeSplit)
 	mux.HandleFunc("POST /transfer-schedules", s.handleCreateTransferSchedule)
+	mux.HandleFunc("GET /transfer-schedules", s.handleListTransferSchedules)
 	mux.HandleFunc("GET /transfer-schedules/{id}", s.handleGetTransferSchedule)
 	mux.HandleFunc("GET /transfer-schedules/{id}/runs", s.handleListScheduleRuns)
 	mux.HandleFunc("GET /transfer-schedules/{id}/preview", s.handlePreviewTransferSchedule)

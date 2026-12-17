@@ -742,7 +742,13 @@ its `NextRunAt` so the next sweep retries the same run — one plan's
 rejection never blocks the others, and missed runs are skipped (counted
 as `skipped_runs`) rather than caught up. Plans support
 pause/resume/cancel (`POST /transfer-schedules/{id}/pause|resume|cancel`;
-cancelled/completed are terminal), run history (`GET
+cancelled/completed are terminal), a plan inventory (`GET
+/transfer-schedules`, every plan sorted by ID in a
+`{"transfer_schedules": [...]}` envelope — empty is `[]`, never null —
+with `?status=active|paused|cancelled|completed` narrowing to one
+lifecycle queue; an unknown status is 400 naming the enum, and the
+read never sweeps, so an active plan past its `ends_at` still reads
+active until a sweep completes it), run history (`GET
 /transfer-schedules/{id}/runs`, newest first, `?limit=` caps the rows
 and `?status=fired|failed` narrows to one run outcome — the failed
 queue an operator works when a recurring payment keeps rejecting, with
