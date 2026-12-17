@@ -520,6 +520,14 @@ curl -s -X POST localhost:8080/transfers/tx-2026-007/reject \
 - `POST /transfers/{id}/reject` drops the review without settling: the
   freeze is released back to `available_cents`. Idempotent; rejecting an
   approved review returns `409`.
+- The review queue itself is listable (`GET /transfers/reviews`, every
+  review sorted by transfer ID in a `{"transfer_reviews": [...]}`
+  envelope — empty is `[]`, never null — with
+  `?status=pending_review|approved|rejected|expired` narrowing to one
+  lifecycle queue; an unknown status is `400` naming the enum, and the
+  read never sweeps, so a pending review past its `expires_at` reads
+  `expired` — expiry is lazy — while the stored record stays pending
+  until the expire sweep marks it).
 - Replaying the transfer's `idempotency_key` while the review is pending
   returns the review receipt (`duplicate: true`, `review_status:
   "pending_review"`) instead of freezing twice.

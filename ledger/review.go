@@ -97,6 +97,11 @@ var (
 	// negative threshold. Zero is legal (review every transfer from the
 	// account); clearing uses ClearReviewThreshold.
 	ErrInvalidReviewThreshold = errors.New("ledger: review threshold must not be negative")
+	// ErrInvalidReviewStatus is returned by TransferReviewsByStatus
+	// when the status is not one of pending_review, approved,
+	// rejected, or expired. 400-class: an unknown lifecycle state is
+	// a bad filter, never an empty list.
+	ErrInvalidReviewStatus = errors.New("ledger: invalid transfer review status")
 )
 
 // defaultReviewOperator is recorded as the reviewer when the operator
@@ -602,6 +607,126 @@ func (l *Ledger) PendingTransferReviewsAt(now time.Time) []TransferReview {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.pendingTransferReviewsLocked(now)
+}
+
+// copyTransferReview deep-copies one review record for the list views
+// (LG-555): entries (with their attachments), quorum votes, the FX
+// conversion, the stored approval receipt, and the chain / staged
+// progress (via copyChainProgress / copyStagedApproval) are all
+// private to the copy, so a caller mutating a returned row cannot
+// reach the registry.
+//
+// A pending review whose ExpiresAt has lapsed reads as expired in the
+// copy — expiry is lazy by predicate, exactly as
+// PendingTransferReviews already treats it (a lapsed review is
+// inactive and absent from the pending queue). The normalization is
+// copy-only: the stored record is never mutated by a read, so the
+// sweep (ExpireReviews) still owns the real transition, its audit
+// event, and the ReviewedBy/ReviewedAt stamp. GetTransferReview, by
+// contrast, returns the stored status verbatim; the list view is the
+// operator queue, so it reports the effective status.
+func copyTransferReview(r *TransferReview, now time.Time) TransferReview {
+	out := *r
+	if out.Entries != nil {
+		out.Entries = make([]JournalEntry, len(r.Entries))
+		for i, e := range r.Entries {
+			out.Entries[i] = isolateAttachments(e)
+		}
+	}
+	out.ApproveVotes = append([]string(nil), r.ApproveVotes...)
+	out.RejectVotes = append([]string(nil), r.RejectVotes...)
+	if r.FX != nil {
+		fx := *r.FX
+		out.FX = &fx
+	}
+	if r.ApprovedReceipt != nil {
+		receipt := *r.ApprovedReceipt
+		if receipt.Entries != nil {
+			receipt.Entries = make([]JournalEntry, len(r.ApprovedReceipt.Entries))
+			for i, e := range r.ApprovedReceipt.Entries {
+				receipt.Entries[i] = isolateAttachments(e)
+			}
+		}
+		receipt.FeeSplits = append([]FeeSplitShare(nil), r.ApprovedReceipt.FeeSplits...)
+		receipt.RuleLegs = append([]PostingRuleLegInfo(nil), r.ApprovedReceipt.RuleLegs...)
+		if r.ApprovedReceipt.TravelRule != nil {
+			tr := *r.ApprovedReceipt.TravelRule
+			receipt.TravelRule = &tr
+		}
+		if r.ApprovedReceipt.QuorumTally != nil {
+			tally := *r.ApprovedReceipt.QuorumTally
+			receipt.QuorumTally = &tally
+		}
+		if r.ApprovedReceipt.ChainTally != nil {
+			tally := *r.ApprovedReceipt.ChainTally
+			receipt.ChainTally = &tally
+		}
+		if r.ApprovedReceipt.StagedTally != nil {
+			tally := *r.ApprovedReceipt.StagedTally
+			receipt.StagedTally = &tally
+		}
+		if r.ApprovedReceipt.FX != nil {
+			fx := *r.ApprovedReceipt.FX
+			receipt.FX = &fx
+		}
+		out.ApprovedReceipt = &receipt
+	}
+	out.ChainProgress = copyChainProgress(r.ChainProgress)
+	out.StagedApproval = copyStagedApproval(r.StagedApproval)
+	if out.Status == ReviewStatusPending && reviewExpiredLocked(r, now) {
+		out.Status = ReviewStatusExpired
+	}
+	return out
+}
+
+// ListTransferReviews returns every transfer review sorted by
+// TransferID (LG-555): the operator inventory of the dual-control
+// queue — what is still awaiting a decision, what was approved,
+// rejected, or lapsed — without knowing each transfer ID up front or
+// scraping the reconcile report. Rows are defensive deep copies (see
+// copyTransferReview); a pending review past its ExpiresAt reads as
+// expired (lazy expiry, copy-only — the stored record is untouched
+// until ExpireReviews sweeps it). The empty registry is a non-nil
+// empty slice. Read-only: it never approves, rejects, or expires
+// anything and emits no audit event.
+func (l *Ledger) ListTransferReviews() []TransferReview {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now()
+	out := make([]TransferReview, 0, len(l.reviews))
+	for _, r := range l.reviews {
+		out = append(out, copyTransferReview(r, now))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TransferID < out[j].TransferID })
+	return out
+}
+
+// TransferReviewsByStatus returns the transfer reviews in one
+// lifecycle state (LG-555): the status-filtered half of the
+// ListTransferReviews view, for the operator queues — pending_review
+// awaiting a decision, approved settled, rejected released, expired
+// lapsed — without paging the full registry client-side. The
+// TransferID order, defensive copies, lazy-expiry normalization (a
+// lapsed pending review matches expired, not pending_review), and
+// non-nil empty slice are ListTransferReviews' — this only adds the
+// status predicate. An unknown status string (including the empty
+// string, which is not a status — callers wanting the full list use
+// ListTransferReviews) is ErrInvalidReviewStatus, 400-class at the
+// HTTP layer; the match is exact and case-sensitive.
+func (l *Ledger) TransferReviewsByStatus(status string) ([]TransferReview, error) {
+	switch status {
+	case ReviewStatusPending, ReviewStatusApproved, ReviewStatusRejected, ReviewStatusExpired:
+	default:
+		return nil, fmt.Errorf("%w: %q (want pending_review, approved, rejected, or expired)", ErrInvalidReviewStatus, status)
+	}
+	all := l.ListTransferReviews()
+	out := make([]TransferReview, 0, len(all))
+	for _, r := range all {
+		if r.Status == status {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // ApproveTransferReview settles a pending review: the frozen legs flip to

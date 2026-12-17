@@ -1097,6 +1097,53 @@ func (s *server) handleRejectTransferReview(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, review)
 }
 
+// handleListTransferReviews implements GET /transfers/reviews
+// (LG-555): lists every dual-control transfer review sorted by
+// transfer ID, the operator inventory of the review queue — what
+// still awaits a decision and what was approved, rejected, or lapsed.
+// ?status=pending_review|approved|rejected|expired narrows the list —
+// exact, case-sensitive, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter. Any other status value is 400
+// naming the enum (never an empty list). The envelope is
+// {"transfer_reviews": [...]}, empty is [], never null, and each row
+// is the full review record (frozen legs, threshold, decision
+// provenance). A pending review past its expires_at reads expired —
+// expiry is lazy, as in the pending queue — but the read never sweeps:
+// the stored record keeps its pending status (and no audit event
+// lands) until POST /transfers/reviews/expire or the background
+// sweeper marks it. Read-only otherwise: no audit event, no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope). Route note: there is no GET /transfers/{id}
+// pattern to collide with — the {id} routes are POST approve/reject
+// and GET {id}/fee-split — and the literal "reviews" segment would
+// win over a wildcard regardless.
+//
+//	curl -s localhost:8080/transfers/reviews
+//	curl -s 'localhost:8080/transfers/reviews?status=pending_review'
+func (s *server) handleListTransferReviews(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	var reviews []ledger.TransferReview
+	if status == "" {
+		reviews = s.ledgerFor(r).ListTransferReviews()
+	} else {
+		var err error
+		reviews, err = s.ledgerFor(r).TransferReviewsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want pending_review, approved, rejected, or expired"})
+			return
+		}
+	}
+	if reviews == nil {
+		reviews = []ledger.TransferReview{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"transfer_reviews": reviews})
+}
+
 // handleExpireReviews implements POST /transfers/reviews/expire: marks
 // every pending review whose expiry has passed as expired, releasing its
 // frozen funds, and reports how many were marked. It is the manual
@@ -18037,6 +18084,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /transfers/dry-run", s.handleDryRunTransfer)
 	mux.HandleFunc("POST /transfers/fee-estimate", s.handleFeeEstimate)
 	mux.HandleFunc("POST /routing/decide", s.handleRoutePayment)
+	mux.HandleFunc("GET /transfers/reviews", s.handleListTransferReviews)
 	mux.HandleFunc("POST /transfers/reviews/expire", s.handleExpireReviews)
 	mux.HandleFunc("POST /transfers/reviews/approve", s.handleBatchApproveTransferReviews)
 	mux.HandleFunc("POST /transfers/{id}/approve", s.handleApproveTransferReview)
