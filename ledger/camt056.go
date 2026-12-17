@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -107,6 +108,11 @@ var (
 	// is not "confirmed" or "rejected": unknown resolutions are
 	// refused, not coerced.
 	ErrInvalidCancellationResolution = errors.New("ledger: invalid cancellation resolution: want confirmed or rejected")
+	// ErrInvalidCancellationStatus is returned by
+	// PayoutCancellationsByStatus when the status is not one of
+	// requested, confirmed, or rejected. It is a 400-class error: an
+	// unknown lifecycle state is a bad filter, never an empty list.
+	ErrInvalidCancellationStatus = errors.New("ledger: invalid cancellation status")
 	// ErrInvalidCAMT029 is returned when a document is not a parseable
 	// camt.029.001.03 cancellation status report: malformed XML, a
 	// missing FIToFICxlStsRpt/RslvdCxl, an empty OrgnlUETR, or a CxlSts
@@ -264,6 +270,57 @@ func (l *Ledger) GetPayoutCancellation(uetr string) (PayoutCancellation, bool) {
 		return PayoutCancellation{}, false
 	}
 	return copyCancellation(c), true
+}
+
+// ListPayoutCancellations returns every payout cancellation record
+// sorted by UETR (LG-558): the operator inventory of camt.056
+// recalls — which are still requested awaiting the counterparty's
+// camt.029 verdict, which were confirmed, which rejected — without
+// knowing each UETR up front. One row per UETR: the registry holds
+// the latest attempt, so a re-request after a rejection replaces the
+// rejected row with the fresh requested one. Rows are defensive
+// copies (copyCancellation); the empty registry is a non-nil empty
+// slice. There is no lazy semantics to normalize — a cancellation's
+// status changes only when a resolution lands — so rows read exactly
+// as stored. Read-only: it opens and resolves nothing and emits no
+// audit event.
+func (l *Ledger) ListPayoutCancellations() []PayoutCancellation {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]PayoutCancellation, 0, len(l.payoutCancellations))
+	for _, c := range l.payoutCancellations {
+		out = append(out, copyCancellation(c))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UETR < out[j].UETR })
+	return out
+}
+
+// PayoutCancellationsByStatus returns the payout cancellation
+// records in one lifecycle state (LG-558): the status-filtered half
+// of the ListPayoutCancellations view, for the operator queues —
+// requested still awaiting the counterparty, confirmed withdrawn,
+// rejected refused — without paging the full registry client-side.
+// The UETR order, copies, and non-nil empty slice are
+// ListPayoutCancellations' — this only adds the status predicate.
+// An unknown status string (including the empty string, which is
+// not a status — callers wanting the full list use
+// ListPayoutCancellations) is ErrInvalidCancellationStatus,
+// 400-class at the HTTP layer; the match is exact and
+// case-sensitive.
+func (l *Ledger) PayoutCancellationsByStatus(status string) ([]PayoutCancellation, error) {
+	switch status {
+	case CancellationRequested, CancellationConfirmed, CancellationRejected:
+	default:
+		return nil, fmt.Errorf("%w: %q (want requested, confirmed, or rejected)", ErrInvalidCancellationStatus, status)
+	}
+	all := l.ListPayoutCancellations()
+	out := make([]PayoutCancellation, 0, len(all))
+	for _, c := range all {
+		if c.Status == status {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // camt.056 wire structs: Document/FIToFICxlReq. The namespace rides

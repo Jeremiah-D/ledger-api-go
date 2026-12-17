@@ -12155,6 +12155,48 @@ func (s *server) handleRequestCancellation(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, status, c)
 }
 
+// handleListCancellations implements GET /cancellations (LG-558):
+// lists every payout cancellation record sorted by UETR, the
+// operator inventory of camt.056 recalls — which are still
+// requested awaiting the counterparty's camt.029 verdict, which were
+// confirmed, which rejected. One row per UETR (the latest attempt).
+// ?status=requested|confirmed|rejected narrows the list — exact,
+// case-sensitive, TrimSpace'd; missing, empty, or whitespace-only
+// means no filter. Any other status value is 400 naming the enum
+// (never an empty list). The envelope is {"cancellations": [...]},
+// empty is [], never null. Read-only: no audit event, no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the
+// bare list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope). Route note: GET and POST share the literal
+// /cancellations pattern under different methods, and there is no
+// /cancellations/{uetr} route to collide with — single records are
+// read through the camt.056 export and the payout itself.
+//
+//	curl -s localhost:8080/cancellations
+//	curl -s 'localhost:8080/cancellations?status=requested'
+func (s *server) handleListCancellations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	var cancellations []ledger.PayoutCancellation
+	if status == "" {
+		cancellations = s.ledgerFor(r).ListPayoutCancellations()
+	} else {
+		byStatus, err := s.ledgerFor(r).PayoutCancellationsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want requested, confirmed, or rejected"})
+			return
+		}
+		cancellations = byStatus
+	}
+	if cancellations == nil {
+		cancellations = []ledger.PayoutCancellation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancellations": cancellations})
+}
+
 // rfpRequest is the POST /rfp body: the creditor's request for
 // payment. id is optional — when empty the server mints one
 // (ledger.NewRfPID). expires_at is required (RFC 3339) and must be in
@@ -18527,6 +18569,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/camt057", s.handleCAMT057Export)
 	mux.HandleFunc("GET /exports/camt058", s.handleCAMT058Export)
 	mux.HandleFunc("POST /cancellations", s.handleRequestCancellation)
+	mux.HandleFunc("GET /cancellations", s.handleListCancellations)
 	mux.HandleFunc("POST /rfp", s.handleCreateRfP)
 	mux.HandleFunc("GET /rfp", s.handleListRfPs)
 	mux.HandleFunc("POST /rfp/{id}/accept", s.handleAcceptRfP)

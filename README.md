@@ -8057,6 +8057,11 @@ Go: `ledger.ParsePacs028`、`ledger.AnswerPacs028`。
   `msg_id` / `uetr` / `end_to_end_id` / `justification`）。
   计数器 `ledger_camt026_exports_total`。问—答闭环：出站
   camt.026 报告我方无法执行，对方回 camt.029 或重新发起。
+- `GET /cancellations`（LG-558）列出全部撤销记录（按 UETR 排序，
+  每 UETR 一行最新尝试），信封 `{"cancellations": [...]}`（空为
+  `[]`）；`?status=requested|confirmed|rejected` 按状态过滤，
+  非法值 `400` 并明示枚举。Go：`ledger.ListPayoutCancellations` /
+  `ledger.PayoutCancellationsByStatus`。
 - 计数器 `ledger_camt056_exports_total` /
   `ledger_camt056_applies_total` /
   `ledger_camt029_applies_total` /
