@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -117,6 +118,11 @@ var (
 	// ErrRfPExpired is returned by AcceptRfP/RejectRfP when the RfP's
 	// ExpiresAt has passed. It is a 422-class semantic rejection.
 	ErrRfPExpired = errors.New("ledger: rfp has expired")
+	// ErrInvalidRfPStatus is returned by ListRfPsByStatus when the
+	// status is not one of issued, paid, rejected, or expired. It is
+	// a 400-class error: an unknown lifecycle state is a bad filter,
+	// never an empty list.
+	ErrInvalidRfPStatus = errors.New("ledger: invalid rfp status")
 )
 
 // rfpTransferID derives the deterministic payout transfer ID for an
@@ -235,6 +241,125 @@ func (l *Ledger) GetRfP(id string) (RfP, bool) {
 		r.Status = RfPStatusExpired
 	}
 	return r, true
+}
+
+// ListRfPs returns every request for payment sorted by ID (LG-557):
+// the operator inventory of creditor-issued payment requests — which
+// requests are still issued awaiting the debtor, which were paid,
+// rejected, or lapsed — without knowing each RfP ID up front. Rows
+// are copies; the in-memory paidReceipt pointer is cleared so a copy
+// shares nothing mutable with the registry. An issued RfP whose
+// ExpiresAt has passed reads as expired in the copy, exactly as
+// GetRfP reports it (rfpExpiredLocked). The normalization is
+// copy-only: the stored record is never mutated by a read, so the
+// sweep (ExpireRfPs) still owns the real transition and its audit
+// event. The empty registry is a non-nil empty slice. Read-only: it
+// never accepts, rejects, or expires anything and emits no audit
+// event.
+func (l *Ledger) ListRfPs() []RfP {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now()
+	out := make([]RfP, 0, len(l.rfps))
+	for _, r := range l.rfps {
+		if rfpExpiredLocked(r, now) {
+			r.Status = RfPStatusExpired
+		}
+		r.paidReceipt = nil
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ListRfPsByStatus returns the requests for payment in one lifecycle
+// state (LG-557): the status-filtered half of the ListRfPs view, for
+// the operator queues — issued still awaiting the debtor, paid
+// settled, rejected refused, expired lapsed — without paging the
+// full registry client-side. The filter runs over ListRfPs'
+// effective statuses, so an issued RfP past its ExpiresAt that the
+// sweep has not marked yet matches expired, never issued, exactly as
+// GetRfP reads it. The ID order, copies, and non-nil empty slice are
+// ListRfPs' — this only adds the status predicate. An unknown status
+// string (including the empty string, which is not a status —
+// callers wanting the full list use ListRfPs) is ErrInvalidRfPStatus,
+// 400-class at the HTTP layer; the match is exact and
+// case-sensitive.
+func (l *Ledger) ListRfPsByStatus(status string) ([]RfP, error) {
+	switch status {
+	case RfPStatusIssued, RfPStatusPaid, RfPStatusRejected, RfPStatusExpired:
+	default:
+		return nil, fmt.Errorf("%w: %q (want issued, paid, rejected, or expired)", ErrInvalidRfPStatus, status)
+	}
+	all := l.ListRfPs()
+	out := make([]RfP, 0, len(all))
+	for _, r := range all {
+		if r.Status == status {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// ListRfPsByCreditor lists the requests for payment issued by exactly
+// creditor (LG-557): the per-creditor half of the ListRfPs view, for
+// pulling one merchant's or biller's requests across every debtor and
+// currency without paging the whole registry client-side. The match
+// is an exact, case-sensitive AccountID predicate; effective
+// statuses and ID order are ListRfPs' — this only adds the creditor
+// predicate. An unknown creditor is an empty list, never an error;
+// callers wanting the full list use ListRfPs. The result is never
+// nil.
+func (l *Ledger) ListRfPsByCreditor(creditor string) []RfP {
+	all := l.ListRfPs()
+	out := make([]RfP, 0, len(all))
+	for _, r := range all {
+		if string(r.Creditor) == creditor {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ListRfPsByDebtor lists the requests for payment addressed to
+// exactly debtor (LG-557): the per-debtor half of the ListRfPs view,
+// for pulling one customer's outstanding requests across every
+// creditor and currency without paging the whole registry
+// client-side. The match is an exact, case-sensitive AccountID
+// predicate; effective statuses and ID order are ListRfPs' — this
+// only adds the debtor predicate. An unknown debtor is an empty
+// list, never an error; callers wanting the full list use ListRfPs.
+// The result is never nil.
+func (l *Ledger) ListRfPsByDebtor(debtor string) []RfP {
+	all := l.ListRfPs()
+	out := make([]RfP, 0, len(all))
+	for _, r := range all {
+		if string(r.Debtor) == debtor {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ListRfPsByCurrency lists the requests for payment in exactly
+// currency (LG-557): the per-currency half of the ListRfPs view, for
+// grouping requests by currency across every creditor and debtor
+// without pulling the whole registry to filter client-side. The
+// match is an exact, case-sensitive currency predicate with no
+// normalization (a lowercase "usd" matches nothing); effective
+// statuses and ID order are ListRfPs' — this only adds the currency
+// predicate. An unknown currency is an empty list, never an error;
+// callers wanting the full list use ListRfPs. The result is never
+// nil.
+func (l *Ledger) ListRfPsByCurrency(currency string) []RfP {
+	all := l.ListRfPs()
+	out := make([]RfP, 0, len(all))
+	for _, r := range all {
+		if r.Currency == currency {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // AcceptRfP is the debtor's acceptance: it atomically authorizes the

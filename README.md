@@ -1986,16 +1986,32 @@ RfP 保持 issued，错误原样返回）；`POST /rfp/{id}/reject` 拒绝。
   accept 时 payout 被风控门控拦下按 `POST /transfers` 同口径映射
   （frozen `403`、overdraft/limit/period `422`）。
 
+`GET /rfp` lists the registry — every request for payment sorted
+by ID, as `{"rfps": [...]}` (empty is `[]`, never `null`). Four
+optional filters narrow it, composing as an intersection:
+`?status=` (one of `issued` / `paid` / `rejected` / `expired`,
+matched against the effective status, so a lapsed-but-unswept
+issued request matches `?status=expired`, never `?status=issued`;
+any other value is `400` naming the enum), `?creditor=`,
+`?debtor=`, and `?currency=` (exact, case-sensitive, no
+normalization — an unknown creditor/debtor or a lowercase `usd`
+is an empty list, never `400`). The read never sweeps: the stored
+record keeps its issued status until the `ExpireRfPs` sweep marks
+it.
+
 ```bash
 curl -s -X POST localhost:8080/rfp -H 'Content-Type: application/json' \
   -d '{"id":"rfp-1","creditor":"merchant","debtor":"customer","amount_cents":5000,"expires_at":"2030-01-01T00:00:00Z"}'
 # 201 {"id":"rfp-1","status":"issued",...}
 curl -s -X POST localhost:8080/rfp/rfp-1/accept -H 'Content-Type: application/json' -d '{}'
 # 200 {"transfer_id":"rfp/rfp-1/payout",...}
+curl -s 'localhost:8080/rfp?status=issued&debtor=customer'
 ```
 
 Go: `ledger.CreateRfP` / `ledger.AcceptRfP` / `ledger.RejectRfP` /
-`ledger.ExpireRfPs` / `ledger.GetRfP`。
+`ledger.ExpireRfPs` / `ledger.GetRfP` / `ledger.ListRfPs` (with
+`ListRfPsByStatus` / `ListRfPsByCreditor` / `ListRfPsByDebtor` /
+`ListRfPsByCurrency` filters).
 
 ### What-if dry-run (`POST /entries/dry-run`, `POST /transfers/dry-run`, `POST /sweeps/dry-run`)
 

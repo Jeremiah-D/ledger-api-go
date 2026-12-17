@@ -12218,6 +12218,82 @@ func (s *server) handleCreateRfP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, rec)
 }
 
+// handleListRfPs implements GET /rfp (LG-557): lists every request
+// for payment sorted by ID, the operator inventory of
+// creditor-issued payment requests — which requests still await the
+// debtor, which were paid, rejected, or lapsed.
+// ?status=issued|paid|rejected|expired, ?creditor=, ?debtor=, and
+// ?currency= narrow the list — exact, case-sensitive, no currency
+// normalization, TrimSpace'd; missing, empty, or whitespace-only
+// means no filter. The status filter runs over effective statuses,
+// so a lapsed-but-unswept issued request matches ?status=expired,
+// never ?status=issued; any other status value is 400 naming the
+// enum (never an empty list), while an unknown creditor, debtor, or
+// lowercase currency is an empty list, never 400. Present filters
+// compose as an intersection by RfP ID, ID order kept. The envelope
+// is {"rfps": [...]}, empty is [], never null. The read never
+// sweeps: the stored record keeps its issued status (and no audit
+// event lands) until the ExpireRfPs sweep marks it. Read-only
+// otherwise: no audit event, no metrics. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/rfp
+//	curl -s 'localhost:8080/rfp?status=issued&debtor=cust-42'
+func (s *server) handleListRfPs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	// Each present filter contributes one ID-ordered list; the answer
+	// is their intersection by RfP ID, in the first list's order (the
+	// mandate four-filter composition precedent). The status list
+	// already carries the lazy-expiry normalization, so the
+	// intersection filters on the effective status.
+	var lists [][]ledger.RfP
+	if status := strings.TrimSpace(q.Get("status")); status != "" {
+		byStatus, err := s.ledgerFor(r).ListRfPsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want issued, paid, rejected, or expired"})
+			return
+		}
+		lists = append(lists, byStatus)
+	}
+	if creditor := strings.TrimSpace(q.Get("creditor")); creditor != "" {
+		lists = append(lists, s.ledgerFor(r).ListRfPsByCreditor(creditor))
+	}
+	if debtor := strings.TrimSpace(q.Get("debtor")); debtor != "" {
+		lists = append(lists, s.ledgerFor(r).ListRfPsByDebtor(debtor))
+	}
+	if currency := strings.TrimSpace(q.Get("currency")); currency != "" {
+		lists = append(lists, s.ledgerFor(r).ListRfPsByCurrency(currency))
+	}
+	var rfps []ledger.RfP
+	if len(lists) == 0 {
+		rfps = s.ledgerFor(r).ListRfPs()
+	} else {
+		rfps = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, rec := range other {
+				keep[rec.ID] = struct{}{}
+			}
+			next := make([]ledger.RfP, 0, len(rfps))
+			for _, rec := range rfps {
+				if _, ok := keep[rec.ID]; ok {
+					next = append(next, rec)
+				}
+			}
+			rfps = next
+		}
+	}
+	if rfps == nil {
+		rfps = []ledger.RfP{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rfps": rfps})
+}
+
 // handleAcceptRfP implements POST /rfp/{id}/accept (LG-171): the
 // debtor accepts the request, atomically authorizing and posting the
 // payout transfer debtor -> creditor (see ledger.AcceptRfP).
@@ -18452,6 +18528,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/camt058", s.handleCAMT058Export)
 	mux.HandleFunc("POST /cancellations", s.handleRequestCancellation)
 	mux.HandleFunc("POST /rfp", s.handleCreateRfP)
+	mux.HandleFunc("GET /rfp", s.handleListRfPs)
 	mux.HandleFunc("POST /rfp/{id}/accept", s.handleAcceptRfP)
 	mux.HandleFunc("POST /rfp/{id}/reject", s.handleRejectRfP)
 	mux.HandleFunc("GET /exports/camt056", s.handleCAMT056Export)
