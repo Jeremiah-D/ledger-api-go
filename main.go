@@ -4243,6 +4243,72 @@ func (s *server) handleOpenTermDeposit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, td)
 }
 
+// handleListTermDeposits implements GET /term-deposits (LG-553):
+// lists every term deposit sorted by ID. ?status=active|matured|
+// withdrawn_early narrows the list — exact, case-sensitive,
+// TrimSpace'd; missing, empty, or whitespace-only means no filter.
+// Any other status value is 400 naming the enum (never an empty
+// list). ?account= narrows to one depositor's deposits (exact,
+// case-sensitive internal AccountID, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter, an unknown account is an empty
+// list, never 404) and composes with ?status= as an intersection by
+// deposit ID, keeping ID order. The envelope is
+// {"term_deposits": [...]}, empty is [], never null. Read-only: no
+// audit event, no metrics, and no maturity sweep — an active deposit
+// past its maturity still reads active until matured or swept. The
+// API-key scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like GET /term-deposits/{id} (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/term-deposits
+//	curl -s 'localhost:8080/term-deposits?status=active&account=saver'
+func (s *server) handleListTermDeposits(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	// Each present filter contributes one ID-ordered list; the answer
+	// is their intersection by deposit ID, in the first list's order
+	// (the large-tx status/account composition precedent).
+	var lists [][]ledger.TermDeposit
+	if status != "" {
+		byStatus, err := s.ledgerFor(r).ListTermDepositsByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, matured, or withdrawn_early"})
+			return
+		}
+		lists = append(lists, byStatus)
+	}
+	if account != "" {
+		lists = append(lists, s.ledgerFor(r).ListTermDepositsByAccount(account))
+	}
+	var deposits []ledger.TermDeposit
+	if len(lists) == 0 {
+		deposits = s.ledgerFor(r).TermDeposits()
+	} else {
+		deposits = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, td := range other {
+				keep[td.ID] = struct{}{}
+			}
+			next := make([]ledger.TermDeposit, 0, len(deposits))
+			for _, td := range deposits {
+				if _, ok := keep[td.ID]; ok {
+					next = append(next, td)
+				}
+			}
+			deposits = next
+		}
+	}
+	if deposits == nil {
+		deposits = []ledger.TermDeposit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"term_deposits": deposits})
+}
+
 // handleGetTermDeposit implements GET /term-deposits/{id}: returns the
 // deposit record. An unknown deposit returns 404.
 func (s *server) handleGetTermDeposit(w http.ResponseWriter, r *http.Request) {
@@ -18015,6 +18081,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /disputes/{id}", s.handleGetDispute)
 	mux.HandleFunc("POST /term-deposits", s.handleOpenTermDeposit)
 	mux.HandleFunc("POST /term-deposits/sweep", s.handleSweepTermDeposits)
+	mux.HandleFunc("GET /term-deposits", s.handleListTermDeposits)
 	mux.HandleFunc("GET /term-deposits/{id}", s.handleGetTermDeposit)
 	mux.HandleFunc("POST /term-deposits/{id}/accrue", s.handleAccrueTermInterest)
 	mux.HandleFunc("POST /term-deposits/{id}/mature", s.handleMatureTermDeposit)

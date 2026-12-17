@@ -130,6 +130,11 @@ var (
 	// revenue account is configured: fail-closed, so a penalty is never
 	// silently dropped.
 	ErrTermDepositPenaltyAccountNotConfigured = errors.New("ledger: fee revenue account not configured for term deposit penalty")
+	// ErrInvalidTermDepositStatus is returned by
+	// ListTermDepositsByStatus when the status is not one of active,
+	// matured, or withdrawn_early. It is a 400-class error: an
+	// unknown lifecycle state is a bad filter, never an empty list.
+	ErrInvalidTermDepositStatus = errors.New("ledger: invalid term deposit status")
 )
 
 // TermDeposit is one time-bound principal lock on an account.
@@ -449,6 +454,53 @@ func (l *Ledger) TermDeposits() []TermDeposit {
 		out = append(out, td)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ListTermDepositsByStatus returns the term deposits in one lifecycle
+// state (LG-553): the status-filtered half of the TermDeposits view,
+// for the operator queues — active locks still holding funds, matured
+// deposits awaiting release bookkeeping, early withdrawals — without
+// paging the full registry client-side. The ID order and the non-nil
+// empty slice are TermDeposits' — this only adds the status predicate,
+// and it is read-only: it never matures or sweeps anything, so an
+// active deposit past its MaturesAt still reads active here until a
+// mature or sweep call moves it. An unknown status string (including
+// the empty string, which is not a status — callers wanting the full
+// list use TermDeposits) is ErrInvalidTermDepositStatus, 400-class at
+// the HTTP layer; the match is exact and case-sensitive.
+func (l *Ledger) ListTermDepositsByStatus(status string) ([]TermDeposit, error) {
+	switch status {
+	case TermDepositActive, TermDepositMatured, TermDepositWithdrawnEarly:
+	default:
+		return nil, fmt.Errorf("%w: %q (want active, matured, or withdrawn_early)", ErrInvalidTermDepositStatus, status)
+	}
+	all := l.TermDeposits()
+	out := make([]TermDeposit, 0, len(all))
+	for _, td := range all {
+		if td.Status == status {
+			out = append(out, td)
+		}
+	}
+	return out, nil
+}
+
+// ListTermDepositsByAccount returns the term deposits held by exactly
+// account (LG-553): the per-account half of the TermDeposits view, for
+// pulling one depositor's locks across lifecycle states without paging
+// the full registry client-side. The match is an exact, case-sensitive
+// comparison against the deposit's Account — an internal AccountID, so
+// no normalization applies. The ID order and the non-nil empty slice
+// are TermDeposits' — this only adds the account predicate. An unknown
+// account is an empty, non-nil slice, never an error.
+func (l *Ledger) ListTermDepositsByAccount(account string) []TermDeposit {
+	all := l.TermDeposits()
+	out := make([]TermDeposit, 0, len(all))
+	for _, td := range all {
+		if string(td.Account) == account {
+			out = append(out, td)
+		}
+	}
 	return out
 }
 

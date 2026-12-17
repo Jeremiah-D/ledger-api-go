@@ -4289,7 +4289,12 @@ day, then mature anything due. `POST /term-deposits/{id}/withdraw`
 closes a deposit early with an optional `penalty_bps` (0–10000, default
 0); the penalty posts debit the fee-revenue account / credit the
 depositor and the principal unlocks — previously accrued interest rows
-are kept, never clawed back.
+are kept, never clawed back. `GET /term-deposits` lists every deposit
+in ID order as `{"term_deposits": [...]}` (empty is `[]`, never null);
+`?status=active|matured|withdrawn_early` and `?account=` each narrow
+the list and compose as an intersection — an unknown status is `400`
+naming the enum, an unknown account is an empty list, and the read
+never sweeps or matures anything.
 
 Two fail-closed rules: accruals require the interest-expense account
 (`LEDGER_TD_INTEREST_EXPENSE`, `500` on a misconfigured server), and a
