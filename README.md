@@ -5312,7 +5312,10 @@ requiredBps}`（告警惯例：返回结构体，不另设通道），同时记
 `collateral_margin_call` 审计事件。`ledger.CheckMarginCall` 随时查询
 当前是否触发。抵押物单价以被评估的 requirement 币种计价（多币种账户
 逐币种重估；模块**不**做静默 FX 折算）。质押与覆盖率要求随灾难恢复
-快照往返（config 行），不进对账报告。HTTP：`POST
+快照往返（config 行），不进对账报告。HTTP：`GET /collateral/{account}`
+列出该账户全部质押头寸（按 asset ID 排序，信封
+`{"account": ..., "positions": [...]}`；无头寸含未知账户返空表不
+`404`，纯只读不算覆盖率汇总）；`POST
 /collateral/{account}/{asset}/haircut` 修订折扣率（body
 `{"haircut_bps": N}`；未知质押 `404`，折扣越界 `422`；返回修订后质押
 与触发的 margin call）。

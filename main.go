@@ -5486,6 +5486,34 @@ func (s *server) handleAmendCollateralHaircut(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, amendCollateralHaircutResponse{CollateralPledge: amended, MarginCalls: calls})
 }
 
+// handleListCollateralPositions implements GET /collateral/{account}
+// (LG-564): lists every pledged position of the account sorted by
+// asset ID, the operator inventory to check before revising a
+// haircut — what is pledged, how much, at what unit value and current
+// haircut — instead of amending blind. The envelope is
+// {"account": ..., "positions": [...]}, empty is [], never null; an
+// account with no pledges, known or unknown, is an empty list, never
+// 404 (the GET /holds ?account= precedent). Pure read: no coverage or
+// effective-value rollup (that stays with CollateralCoverage), no
+// audit event, no metrics. The API-key scope gate needs read:ledger
+// for every GET, so the bare list is covered exactly like the other
+// operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/collateral/trader
+func (s *server) handleListCollateralPositions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.PathValue("account"))
+	if account == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account required"})
+		return
+	}
+	positions := s.ledgerFor(r).CollateralPositions(ledger.AccountID(account))
+	writeJSON(w, http.StatusOK, map[string]any{"account": account, "positions": positions})
+}
+
 // handleExpirePayouts implements POST /payouts/expire (LG-213): the
 // operator-facing sweep that moves every approved payout instruction
 // past its opt-in ExpiresAt into the expired terminal status and
@@ -18699,6 +18727,9 @@ func (s *server) handler() http.Handler {
 	// LG-275: collateral haircut revision — the in-place risk-discount
 	// path; pledging / revaluing / releasing stay ledger-only.
 	mux.HandleFunc("POST /collateral/{account}/{asset}/haircut", s.handleAmendCollateralHaircut)
+	// LG-564: collateral position inventory — the read side of the
+	// registry, so a haircut revision is never made blind.
+	mux.HandleFunc("GET /collateral/{account}", s.handleListCollateralPositions)
 	mux.HandleFunc("GET /credit-lines", s.handleGetCreditLine)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
