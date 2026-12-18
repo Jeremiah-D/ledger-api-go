@@ -288,6 +288,122 @@ func (l *Ledger) SLAWatches() []SLAWatch {
 	return out
 }
 
+// SLA watch states (LG-561): derived, never stored — a watch is open
+// while its ClosedAt is zero and closed once a close reason landed.
+// Breached is orthogonal: a breached watch may still be open (the
+// payment is late but unresolved) or closed (it settled late).
+const (
+	// SLAWatchStateOpen is a watch still inside its SLA clock.
+	SLAWatchStateOpen = "open"
+	// SLAWatchStateClosed is a watch resolved settled, failed, or
+	// rejected.
+	SLAWatchStateClosed = "closed"
+)
+
+// ErrInvalidSLAWatchKind is returned by ListSLAWatchesByKind for a
+// kind outside the payout|transfer vocabulary (including the empty
+// string, which is not a kind — callers wanting the full list use
+// SLAWatches): unknown kinds are refused, not coerced, so a typo
+// never reads as "no watches".
+var ErrInvalidSLAWatchKind = errors.New("ledger: invalid SLA watch kind: want payout or transfer")
+
+// ErrInvalidSLAWatchState is returned by ListSLAWatchesByState for a
+// state outside the open|closed vocabulary (including the empty
+// string — callers wanting the full list use SLAWatches).
+var ErrInvalidSLAWatchState = errors.New("ledger: invalid SLA watch state: want open or closed")
+
+// ListSLAWatchesByKind returns the watches opened by one kind of
+// payment (LG-561): the kind-filtered half of the SLAWatches view,
+// for the operator queues — payout watches versus transfer watches —
+// without paging the full registry client-side. The ID order, copies,
+// and non-nil empty slice are SLAWatches' — this only adds the kind
+// predicate. An unknown kind is ErrInvalidSLAWatchKind, 400-class at
+// the HTTP layer; the match is exact and case-sensitive.
+func (l *Ledger) ListSLAWatchesByKind(kind string) ([]SLAWatch, error) {
+	switch kind {
+	case SLAWatchKindPayout, SLAWatchKindTransfer:
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrInvalidSLAWatchKind, kind)
+	}
+	all := l.SLAWatches()
+	out := make([]SLAWatch, 0, len(all))
+	for _, w := range all {
+		if w.Kind == kind {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// ListSLAWatchesByRail returns the watches on one payment rail
+// (LG-561): the rail-filtered half of the SLAWatches view, for
+// per-rail settlement inventory — which fednow payments are still
+// inside their 20s promise, which sepa transfers are outstanding.
+// The rail name goes through normalizeRail, so case and surrounding
+// whitespace are canonicalized exactly as on the write path; an
+// unknown rail (including the empty string — callers wanting the
+// full list use SLAWatches) is ErrInvalidRail, 400-class at the HTTP
+// layer. ID order, copies, and the non-nil empty slice are
+// SLAWatches'.
+func (l *Ledger) ListSLAWatchesByRail(rail string) ([]SLAWatch, error) {
+	r, err := normalizeRail(rail)
+	if err != nil {
+		return nil, err
+	}
+	if r == "" {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidRail, rail)
+	}
+	all := l.SLAWatches()
+	out := make([]SLAWatch, 0, len(all))
+	for _, w := range all {
+		if w.Rail == r {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// ListSLAWatchesByState returns the watches in one derived state
+// (LG-561): open watches are still inside their SLA clock (ClosedAt
+// zero), closed watches resolved settled, failed, or rejected
+// (ClosedAt non-zero). The state is derived at read time, never
+// stored, so the filter can never disagree with the record. An
+// unknown state is ErrInvalidSLAWatchState, 400-class at the HTTP
+// layer; the match is exact and case-sensitive. ID order, copies,
+// and the non-nil empty slice are SLAWatches'.
+func (l *Ledger) ListSLAWatchesByState(state string) ([]SLAWatch, error) {
+	switch state {
+	case SLAWatchStateOpen, SLAWatchStateClosed:
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrInvalidSLAWatchState, state)
+	}
+	all := l.SLAWatches()
+	out := make([]SLAWatch, 0, len(all))
+	for _, w := range all {
+		if (state == SLAWatchStateOpen) == w.ClosedAt.IsZero() {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// ListSLAWatchesByBreached returns the watches whose sticky breach
+// flag equals breached (LG-561): breached=true is the late-payment
+// inventory (including watches that settled after breaching — the
+// flag is never un-set), breached=false is everything that has not
+// fired. The match is exact; ID order, copies, and the non-nil empty
+// slice are SLAWatches'.
+func (l *Ledger) ListSLAWatchesByBreached(breached bool) []SLAWatch {
+	all := l.SLAWatches()
+	out := make([]SLAWatch, 0, len(all))
+	for _, w := range all {
+		if w.Breached == breached {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // CheckSLAClocks evaluates every open SLA watch against now: a watch
 // whose deadline has passed and which has not breached yet fires — it
 // is marked breached (sticky), one hash-chained sla_breached audit

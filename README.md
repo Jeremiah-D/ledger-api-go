@@ -7716,6 +7716,13 @@ gpi 回答"钱在哪"，SLA 回答"钱迟到了吗"：与 LG-165 的 gpi 状态�
   间隔只决定评估频率——各 watch 的 `Deadline` 仍决定何时 breach，rail
   的 SLA 时长仍由 `SetSLAConfig` 管；修订不随快照持久化，重启恢复 env 值。
 - watch 是内存态（与 payout/gpi 同惯例）；持久记录是 `sla_breached` 审计事件。
+- `GET /sla/watches`（LG-561）按 ID 列出全部 watch（信封
+  `{"sla_watches": [...]}`，空表 `[]`），运营盘点哪些付款还 open 在 SLA 时钟内、
+  哪些已 breached，不必等审计事件被动发现；`?kind=payout|transfer`、
+  `?rail=fednow|rtp|sepa|swift|gpi|ach`（大小写归一，同写路径）、
+  `?state=open|closed`（派生态：`closed_at` 零值=open）、`?breached=true|false`
+  四过滤可组合交集，非法值 400 明示枚举；只读，不评估时钟（breach 触发仍归
+  `POST /sla/check` / sweeper）。
 
 ```bash
 # 起草一条 fednow rail 的 payout 并提交
@@ -7729,7 +7736,9 @@ curl -s -X POST localhost:8080/sla/check | jq .breached
 ```
 
 Go: `ledger.SetSLAConfig` / `ledger.SLADuration` / `ledger.CheckSLAClocks` /
-`ledger.SLAWatch` / `ledger.SLAWatches` / `ledger.SLABreachCounts` /
+`ledger.SLAWatch` / `ledger.SLAWatches` / `ledger.ListSLAWatchesByKind` /
+`ledger.ListSLAWatchesByRail` / `ledger.ListSLAWatchesByState` /
+`ledger.ListSLAWatchesByBreached` (LG-561) / `ledger.SLABreachCounts` /
 `ledger.StartSLASweeper` / `ledger.SLASweeper.SetInterval` (LG-322, runtime
 retune of the sweeper interval, no restart)。
 

@@ -3891,6 +3891,100 @@ func (s *server) handleExpireHolds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"expired": s.ledgerFor(r).ExpireHolds()})
 }
 
+// handleListSLAWatches implements GET /sla/watches (LG-561): lists
+// every settlement-SLA watch sorted by ID, the operator inventory of
+// payments still inside their rail's SLA clock and those that already
+// breached — without waiting for a sla_breached audit event to learn
+// a payment is late. ?kind=payout|transfer,
+// ?rail=fednow|rtp|sepa|swift|gpi|ach, ?state=open|closed, and
+// ?breached=true|false narrow the list, TrimSpace'd; missing, empty,
+// or whitespace-only means no filter. Kind, state, and breached match
+// exactly and case-sensitively; the rail name is normalized
+// (lowercased) exactly as on the write path, so ?rail=FedNow matches
+// fednow watches. State is derived: open means the watch has not
+// closed yet, closed means it resolved settled, failed, or rejected;
+// breached is the sticky flag, so a watch that settled late still
+// matches ?breached=true. Any other kind, rail, state, or breached
+// value is 400 naming the enum (never an empty list). Present filters
+// compose as an intersection by watch ID, ID order kept. The envelope
+// is {"sla_watches": [...]}, empty is [], never null. Read-only: no
+// audit event, no metrics, and the read never evaluates the clocks
+// (POST /sla/check owns breach firing). The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/sla/watches
+//	curl -s 'localhost:8080/sla/watches?state=open&breached=true'
+func (s *server) handleListSLAWatches(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	// Each present filter contributes one ID-ordered list; the answer
+	// is their intersection by watch ID, in the first list's order
+	// (the handleListRfPs four-filter composition precedent).
+	var lists [][]ledger.SLAWatch
+	if kind := strings.TrimSpace(q.Get("kind")); kind != "" {
+		byKind, err := s.ledgerFor(r).ListSLAWatchesByKind(kind)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid kind: want payout or transfer"})
+			return
+		}
+		lists = append(lists, byKind)
+	}
+	if rail := strings.TrimSpace(q.Get("rail")); rail != "" {
+		byRail, err := s.ledgerFor(r).ListSLAWatchesByRail(rail)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rail: want fednow, rtp, sepa, swift, gpi, or ach"})
+			return
+		}
+		lists = append(lists, byRail)
+	}
+	if state := strings.TrimSpace(q.Get("state")); state != "" {
+		byState, err := s.ledgerFor(r).ListSLAWatchesByState(state)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state: want open or closed"})
+			return
+		}
+		lists = append(lists, byState)
+	}
+	if breached := strings.TrimSpace(q.Get("breached")); breached != "" {
+		switch breached {
+		case "true":
+			lists = append(lists, s.ledgerFor(r).ListSLAWatchesByBreached(true))
+		case "false":
+			lists = append(lists, s.ledgerFor(r).ListSLAWatchesByBreached(false))
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid breached: want true or false"})
+			return
+		}
+	}
+	var watches []ledger.SLAWatch
+	if len(lists) == 0 {
+		watches = s.ledgerFor(r).SLAWatches()
+	} else {
+		watches = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, rec := range other {
+				keep[rec.ID] = struct{}{}
+			}
+			next := make([]ledger.SLAWatch, 0, len(watches))
+			for _, rec := range watches {
+				if _, ok := keep[rec.ID]; ok {
+					next = append(next, rec)
+				}
+			}
+			watches = next
+		}
+	}
+	if watches == nil {
+		watches = []ledger.SLAWatch{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sla_watches": watches})
+}
+
 // handleCheckSLA implements POST /sla/check (LG-185): the
 // operator-facing sweep that evaluates the tenant's open settlement-SLA
 // watches against the current time and fires breaches for watches past
@@ -18477,6 +18571,10 @@ func (s *server) handler() http.Handler {
 	// sweep that fires breaches for watches past their rail's
 	// settlement SLA (see ledger.CheckSLAClocks).
 	mux.HandleFunc("POST /sla/check", s.handleCheckSLA)
+	// LG-561: settlement-SLA watch inventory — every watch by ID,
+	// filterable by kind, rail, derived open/closed state, and the
+	// sticky breached flag (see ledger.ListSLAWatchesByKind et al.).
+	mux.HandleFunc("GET /sla/watches", s.handleListSLAWatches)
 	// LG-129: transfer disputes — payer-initiated chargeback-style
 	// claims that freeze the disputed amount on the payee via a hold.
 	mux.HandleFunc("POST /disputes", s.handleRaiseDispute)
