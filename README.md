@@ -3906,6 +3906,9 @@ an unknown status is `400` naming the enum, an unknown account is an
 empty list, and the read never sweeps, so an active hold past its
 `expires_at` reads `expired` — expiry is lazy — while the stored
 record stays active until the expire sweep marks it.
+`GET /holds/{id}` reads one hold back by ID with the same effective
+status (a lapsed active hold reads `expired`, stored record
+untouched); an unknown ID — including another tenant's — is `404`.
 
 Holds are off-journal by design: they create no journal rows, no
 audit-chain links, and no ledger-version bumps (only the capture, which

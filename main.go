@@ -3876,6 +3876,43 @@ func (s *server) handleListHolds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"holds": holds})
 }
 
+// handleGetHold implements GET /holds/{id} (LG-562): the single-hold
+// read-back for an operator who already holds a hold ID — status,
+// frozen amount, account, and expiry of one pre-authorization
+// reservation without pulling the whole GET /holds inventory and
+// filtering client-side. An unknown ID is 404 {"error": "hold not
+// found"} (the handleGetPayout shape); tenant isolation falls out of
+// ledgerFor, so another tenant's ID is equally unknown. The status
+// reported is the effective one, matching the list view: an active
+// hold past its expires_at reads expired — expiry is lazy — but the
+// normalization touches only the response copy, never the stored
+// record, and emits no audit event; the expire sweep still owns the
+// real transition. Read-only otherwise: no metrics. The API-key
+// scope gate needs read:ledger for every GET, so the read is covered
+// exactly like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/holds/h-42
+func (s *server) handleGetHold(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hold id required"})
+		return
+	}
+	h, ok := s.ledgerFor(r).GetHold(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "hold not found"})
+		return
+	}
+	if h.Status == ledger.HoldStatusActive && !time.Now().Before(h.ExpiresAt) {
+		h.Status = ledger.HoldStatusExpired
+	}
+	writeJSON(w, http.StatusOK, h)
+}
+
 // handleExpireHolds implements POST /holds/expire: the operator-facing
 // sweep that marks every hold whose ExpiresAt has passed as expired and
 // reports how many were marked. Expiry is lazy — expired holds already
@@ -18566,6 +18603,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /liquidity/intraday", s.handleIntradayLiquidity)
 	mux.HandleFunc("POST /holds", s.handleCreateHold)
 	mux.HandleFunc("GET /holds", s.handleListHolds)
+	mux.HandleFunc("GET /holds/{id}", s.handleGetHold)
 	mux.HandleFunc("POST /holds/expire", s.handleExpireHolds)
 	// LG-185: settlement-SLA clock evaluation — the operator-facing
 	// sweep that fires breaches for watches past their rail's
