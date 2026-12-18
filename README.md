@@ -3805,6 +3805,21 @@ curl -s localhost:8080/metrics | grep balance_watch
 # ledger_balance_watch_breaches_total 1
 ```
 
+`GET /balance-watches` lists every configured watch in
+(account, currency) order as `{"watches": [...]}` (empty is `[]`,
+never `null`; an unset side is absent), so operators can audit which
+alert bands are actually configured without reading the deployment's
+environment. `?account=` and `?currency=` narrow the list (exact,
+case-sensitive, whitespace-trimmed; an unknown value is an empty
+list, never 404) and compose as an intersection. It is a pure config
+inventory — no current balances, no breach state — and read-only: no
+audit event, no metrics.
+
+```bash
+curl -s localhost:8080/balance-watches
+curl -s 'localhost:8080/balance-watches?account=cust-123&currency=USD'
+```
+
 ### Intraday liquidity positions (`GET /liquidity/intraday`)
 
 Per-(account, currency) read-only forecast of one UTC day's net cash

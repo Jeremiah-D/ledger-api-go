@@ -3913,6 +3913,46 @@ func (s *server) handleGetHold(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h)
 }
 
+// handleListBalanceWatches implements GET /balance-watches (LG-563):
+// lists every configured balance threshold watch sorted by (account,
+// currency), the operator inventory of alert bands — which accounts
+// are watched, in which currencies, and at what low/high levels —
+// without waiting for a balance_threshold_breached event or reading
+// the deployment's LEDGER_BALANCE_WATCHES value to learn what is
+// actually configured. ?account= and ?currency= narrow the list,
+// exact and case-sensitive, TrimSpace'd; missing, empty, or
+// whitespace-only means no filter, an unknown account or currency is
+// an empty list, never 404, and present filters compose as an
+// intersection keeping (account, currency) order. The envelope is
+// {"watches": [...]}, empty is [], never null; an unset side is
+// absent (omitempty on ledger.BalanceWatch). Pure config inventory:
+// no current balances, no breach state, no audit event, no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/balance-watches
+//	curl -s 'localhost:8080/balance-watches?account=cust-123&currency=USD'
+func (s *server) handleListBalanceWatches(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	watches := make([]ledger.BalanceWatch, 0)
+	for _, watch := range s.ledgerFor(r).ListBalanceWatches() {
+		if account != "" && string(watch.Account) != account {
+			continue
+		}
+		if currency != "" && watch.Currency != currency {
+			continue
+		}
+		watches = append(watches, watch)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watches": watches})
+}
+
 // handleExpireHolds implements POST /holds/expire: the operator-facing
 // sweep that marks every hold whose ExpiresAt has passed as expired and
 // reports how many were marked. Expiry is lazy — expired holds already
@@ -18613,6 +18653,10 @@ func (s *server) handler() http.Handler {
 	// filterable by kind, rail, derived open/closed state, and the
 	// sticky breached flag (see ledger.ListSLAWatchesByKind et al.).
 	mux.HandleFunc("GET /sla/watches", s.handleListSLAWatches)
+	// LG-563: balance threshold watch inventory — every configured
+	// alert band by (account, currency), filterable by account and
+	// currency (see ledger.ListBalanceWatches).
+	mux.HandleFunc("GET /balance-watches", s.handleListBalanceWatches)
 	// LG-129: transfer disputes — payer-initiated chargeback-style
 	// claims that freeze the disputed amount on the payee via a hold.
 	mux.HandleFunc("POST /disputes", s.handleRaiseDispute)
