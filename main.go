@@ -10009,6 +10009,68 @@ func (s *server) handlePain009Export(w http.ResponseWriter, r *http.Request) {
 	w.Write(doc)
 }
 
+// handleListGPITracks implements GET /gpi/tracks (LG-559): lists
+// every gpi tracking record sorted by UETR, the operator inventory
+// of cross-border payments in the correspondent chain — which are
+// still tracked or ACSP, which reached ACCP, which were RJCT —
+// without knowing each UETR up front. ?status=tracked|ACSP|ACSC|
+// ACCP|RJCT and ?payout_id= narrow the list — exact, case-sensitive
+// (tracked is lowercase, the bank codes uppercase, no
+// normalization), TrimSpace'd; missing, empty, or whitespace-only
+// means no filter. Any other status value is 400 naming the enum
+// (never an empty list), while an unknown payout_id is an empty
+// list, never 404. Present filters compose as an intersection by
+// UETR, UETR order kept. The envelope is {"gpi_tracks": [...]},
+// empty is [], never null. Read-only: no audit event, no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the
+// bare list is covered exactly like the single-track read (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/gpi/tracks
+//	curl -s 'localhost:8080/gpi/tracks?status=ACSP'
+func (s *server) handleListGPITracks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	var lists [][]ledger.GPITrack
+	if status := strings.TrimSpace(q.Get("status")); status != "" {
+		byStatus, err := s.ledgerFor(r).ListGPITracksByStatus(status)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want tracked, ACSP, ACSC, ACCP, or RJCT"})
+			return
+		}
+		lists = append(lists, byStatus)
+	}
+	if payoutID := strings.TrimSpace(q.Get("payout_id")); payoutID != "" {
+		lists = append(lists, s.ledgerFor(r).ListGPITracksByPayout(payoutID))
+	}
+	var tracks []ledger.GPITrack
+	if len(lists) == 0 {
+		tracks = s.ledgerFor(r).GPITracks()
+	} else {
+		tracks = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, rec := range other {
+				keep[rec.UETR] = struct{}{}
+			}
+			next := make([]ledger.GPITrack, 0, len(tracks))
+			for _, rec := range tracks {
+				if _, ok := keep[rec.UETR]; ok {
+					next = append(next, rec)
+				}
+			}
+			tracks = next
+		}
+	}
+	if tracks == nil {
+		tracks = []ledger.GPITrack{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"gpi_tracks": tracks})
+}
+
 // handleGPITrack implements GET /gpi/track/{uetr} (LG-165): the gpi
 // tracking record of one cross-border payment — its UETR, linked
 // payout/transfer, current status, and full transition history. An
@@ -18591,6 +18653,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /exports/pain017/apply", s.handlePain017Apply)
 	mux.HandleFunc("POST /exports/pain018/apply", s.handlePain018Apply)
 	mux.HandleFunc("GET /exports/camt029", s.handleCAMT029Export)
+	mux.HandleFunc("GET /gpi/tracks", s.handleListGPITracks)
 	mux.HandleFunc("GET /gpi/track/{uetr}", s.handleGPITrack)
 	mux.HandleFunc("POST /gpi/track/{uetr}/advance", s.handleGPIAdvance)
 	mux.HandleFunc("POST /gpi/link", s.handleGPILink)

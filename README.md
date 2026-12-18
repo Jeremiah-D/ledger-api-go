@@ -7646,6 +7646,10 @@ UETR（Unique End-to-end Transaction Reference，RFC 4122 UUID v4，
 - 跟踪记录与 payout 指令一样是内存态（in-memory）：持久记录是哈希链
   `gpi_status` 审计事件。计数器 `ledger_gpi_tracked_total` /
   `ledger_gpi_settled_total` / `ledger_gpi_rejected_total` 进 `/metrics`。
+- 盘点面 `GET /gpi/tracks`（LG-559）按 UETR 序列出全部跟踪记录，
+  信封 `{"gpi_tracks": [...]}`（空表 `[]`）；`?status=`（五态精确匹配，
+  `tracked` 小写、银行码大写，非法值 400）与 `?payout_id=`（未知 payout
+  空表非 404）可过滤、双参交集，只读无审计无指标。
 
 ```bash
 # 起草 payout 即得 UETR
@@ -7668,7 +7672,8 @@ curl -s -X POST localhost:8080/gpi/link \
 ```
 
 Go: `ledger.AdvanceGPI` / `ledger.LinkGPITransfer` / `ledger.GetGPITrack` /
-`ledger.GPICounts`。
+`ledger.GPITracks` / `ledger.ListGPITracksByStatus` /
+`ledger.ListGPITracksByPayout` / `ledger.GPICounts`。
 
 ### `POST /sla/check` — 结算 SLA 达成监控（LG-185）
 

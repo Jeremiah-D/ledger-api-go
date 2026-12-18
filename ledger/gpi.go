@@ -212,6 +212,50 @@ func (l *Ledger) GPITracks() []GPITrack {
 	return out
 }
 
+// ListGPITracksByStatus returns the tracking records in one gpi
+// lifecycle state (LG-559): the status-filtered half of the
+// GPITracks view, for the operator queues — which cross-border
+// payments are still tracked or ACSP in the correspondent chain,
+// which reached ACCP, which were RJCT — without paging the full
+// registry client-side. The UETR order, History copies, and non-nil
+// empty slice are GPITracks' — this only adds the status predicate.
+// An unknown status string (including the empty string, which is
+// not a status — callers wanting the full list use GPITracks) is
+// ErrGPIInvalidStatus, 400-class at the HTTP layer; the match is
+// exact and case-sensitive, so "tracked" is lowercase while the bank
+// codes ACSP/ACSC/ACCP/RJCT are uppercase, with no normalization.
+func (l *Ledger) ListGPITracksByStatus(status string) ([]GPITrack, error) {
+	if _, ok := gpiStatusRank(status); !ok {
+		return nil, fmt.Errorf("%w: %q", ErrGPIInvalidStatus, status)
+	}
+	all := l.GPITracks()
+	out := make([]GPITrack, 0, len(all))
+	for _, t := range all {
+		if t.Status == status {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// ListGPITracksByPayout returns the tracking records opened by one
+// payout instruction (LG-559): the payout-filtered half of the
+// GPITracks view. A payout opens exactly one track, so the result
+// holds at most one row; an unknown payout ID is a non-nil empty
+// slice, never an error — the filter simply matches nothing. The
+// UETR order and History copies are GPITracks'. The match is exact
+// and case-sensitive.
+func (l *Ledger) ListGPITracksByPayout(payoutID string) []GPITrack {
+	all := l.GPITracks()
+	out := make([]GPITrack, 0, 1)
+	for _, t := range all {
+		if t.PayoutID == payoutID {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // LinkGPITransfer associates a transfer with a tracked UETR, so bank
 // verdicts on that transfer (pain.002 reports naming the transfer's
 // EndToEndId) advance the gpi mirror automatically. The link is the
