@@ -5494,8 +5494,8 @@ func (s *server) handleAmendCollateralHaircut(w http.ResponseWriter, r *http.Req
 // {"account": ..., "positions": [...]}, empty is [], never null; an
 // account with no pledges, known or unknown, is an empty list, never
 // 404 (the GET /holds ?account= precedent). Pure read: no coverage or
-// effective-value rollup (that stays with CollateralCoverage), no
-// audit event, no metrics. The API-key scope gate needs read:ledger
+// effective-value rollup (that is GET /collateral/{account}/coverage),
+// no audit event, no metrics. The API-key scope gate needs read:ledger
 // for every GET, so the bare list is covered exactly like the other
 // operator reads (see apiKeyRequiredScope).
 //
@@ -5512,6 +5512,65 @@ func (s *server) handleListCollateralPositions(w http.ResponseWriter, r *http.Re
 	}
 	positions := s.ledgerFor(r).CollateralPositions(ledger.AccountID(account))
 	writeJSON(w, http.StatusOK, map[string]any{"account": account, "positions": positions})
+}
+
+// handleGetCollateralCoverage implements
+// GET /collateral/{account}/coverage (LG-565): the coverage readback
+// behind the LG-564 position inventory — effective (post-haircut)
+// collateral, drawn utilization, the coverage ratio and the minimum
+// requirement, so an operator can see whether coverage holds and how
+// far it sits from a margin call without pulling the position list
+// and doing the arithmetic by hand. ?currency= names the requirement
+// currency (empty means the default currency, echoed back resolved).
+// The envelope is {"account", "currency", "effective_cents",
+// "drawn_cents", "coverage_bps", "min_coverage_bps", "margin_call"};
+// coverage_bps is -1 when nothing is drawn (the ratio is undefined
+// and trivially satisfied). margin_call is computed purely from the
+// read values (drawn > 0 && coverage_bps < min_coverage_bps):
+// CheckMarginCall is deliberately not called, because its scan
+// records a collateral_margin_call audit event — this read must stay
+// pure, no audit event, no metrics, and it never triggers or records
+// a margin call. No coverage requirement for the (account, currency)
+// pair — unknown account included — is 404. The API-key scope gate
+// needs read:ledger for every GET, so the readback is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/collateral/trader/coverage
+//	curl -s 'localhost:8080/collateral/trader/coverage?currency=EUR'
+func (s *server) handleGetCollateralCoverage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.PathValue("account"))
+	if account == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account required"})
+		return
+	}
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	if currency == "" {
+		currency = ledger.DefaultCurrency
+	}
+	l := s.ledgerFor(r)
+	req, ok := l.GetCollateralRequirement(ledger.AccountID(account), currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "collateral coverage requirement not found"})
+		return
+	}
+	effective, drawn, coverageBps, ok := l.CollateralCoverage(ledger.AccountID(account), currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "collateral coverage requirement not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":          account,
+		"currency":         currency,
+		"effective_cents":  effective,
+		"drawn_cents":      drawn,
+		"coverage_bps":     coverageBps,
+		"min_coverage_bps": req.MinCoverageBps,
+		"margin_call":      drawn > 0 && coverageBps < req.MinCoverageBps,
+	})
 }
 
 // handleExpirePayouts implements POST /payouts/expire (LG-213): the
@@ -18730,6 +18789,10 @@ func (s *server) handler() http.Handler {
 	// LG-564: collateral position inventory — the read side of the
 	// registry, so a haircut revision is never made blind.
 	mux.HandleFunc("GET /collateral/{account}", s.handleListCollateralPositions)
+	// LG-565: collateral coverage readback — effective/drawn/ratio
+	// against the requirement, margin-call distance without
+	// recording one.
+	mux.HandleFunc("GET /collateral/{account}/coverage", s.handleGetCollateralCoverage)
 	mux.HandleFunc("GET /credit-lines", s.handleGetCreditLine)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)

@@ -5315,7 +5315,13 @@ requiredBps}`（告警惯例：返回结构体，不另设通道），同时记
 快照往返（config 行），不进对账报告。HTTP：`GET /collateral/{account}`
 列出该账户全部质押头寸（按 asset ID 排序，信封
 `{"account": ..., "positions": [...]}`；无头寸含未知账户返空表不
-`404`，纯只读不算覆盖率汇总）；`POST
+`404`，纯只读不算覆盖率汇总）；`GET /collateral/{account}/coverage`
+回读覆盖率（`?currency=` 可选，空为默认币种 USD 并回显解析后币种；
+信封 `{"account", "currency", "effective_cents", "drawn_cents",
+"coverage_bps", "min_coverage_bps", "margin_call"}`，无提用时
+`coverage_bps` 为 `-1`；`margin_call` 由读值纯算，不调会落
+`collateral_margin_call` 审计的 `CheckMarginCall`，纯只读不触发
+不记录 margin call；该币种无覆盖率要求含未知账户返 `404`）；`POST
 /collateral/{account}/{asset}/haircut` 修订折扣率（body
 `{"haircut_bps": N}`；未知质押 `404`，折扣越界 `422`；返回修订后质押
 与触发的 margin call）。
