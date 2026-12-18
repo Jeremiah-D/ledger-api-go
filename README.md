@@ -5248,7 +5248,13 @@ already journaled stay put. The revision is audited as
 snapshots. `GET
 /credit-lines?account=&currency=` reports `limit_cents`, `used_cents`
 (the negative-balance portion in that currency), and
-`available_cents`. `POST /credit-lines/accrue-interest` books one day
+`available_cents`. `GET /credit-lines/list` inventories the whole
+book in one read — `{"credit_lines": [...]}` sorted by
+(account, currency), each row carrying the single-line read's fields
+(`account`, `currency`, `limit_cents`, `used_cents`,
+`available_cents`, `rate_bps`, `granted_at`), empty book as `[]` —
+so credit operations can inventory every granted line without
+guessing account names. `POST /credit-lines/accrue-interest` books one day
 of interest on the utilization —
 `⌊used × rate_bps / 10000 / 365⌋`, debit the interest-income account /
 credit the borrower, deterministic ID
@@ -5266,6 +5272,8 @@ curl -s -X POST localhost:8080/credit-lines \
 # 201 {"account":"trader","currency":"USD","limit_cents":50000,"rate_bps":800,...}
 curl -s "localhost:8080/credit-lines?account=trader&currency=USD"
 # {"account":"trader","limit_cents":50000,"used_cents":40000,"available_cents":10000}
+curl -s localhost:8080/credit-lines/list
+# {"credit_lines":[{"account":"trader","currency":"USD","limit_cents":50000,"used_cents":40000,"available_cents":10000,"rate_bps":800,...}]}
 curl -s -X POST localhost:8080/credit-lines/reduce \
   -d '{"account":"trader","currency":"USD","limit_cents":0}'   # revoke
 # 200 {"revoked":true,...}

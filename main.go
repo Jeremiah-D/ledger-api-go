@@ -5778,6 +5778,59 @@ func (s *server) handleGetCreditLine(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// creditLineListRow is one row of GET /credit-lines/list: the same
+// fields the single-line read reports, so a list row and a
+// GET /credit-lines?account=&currency= read agree field for field.
+type creditLineListRow struct {
+	Account        ledger.AccountID `json:"account"`
+	Currency       string           `json:"currency"`
+	LimitCents     int64            `json:"limit_cents"`
+	UsedCents      int64            `json:"used_cents"`
+	AvailableCents int64            `json:"available_cents"`
+	RateBps        int64            `json:"rate_bps"`
+	GrantedAt      time.Time        `json:"granted_at"`
+}
+
+// handleListCreditLines implements GET /credit-lines/list (LG-566):
+// the whole credit-line book in one read — every granted line sorted
+// by (account, currency) with its live utilization — so an operator
+// can inventory the book instead of guessing account names for the
+// single-line read. The envelope is {"credit_lines": [...]}, empty
+// is [], never null. Pure read: no audit event, no metrics, and no
+// interest-accrual detail (that stays on the accrue path). The
+// API-key scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/credit-lines/list
+func (s *server) handleListCreditLines(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	l := s.ledgerFor(r)
+	lines := l.CreditLines()
+	rows := make([]creditLineListRow, 0, len(lines))
+	for _, cl := range lines {
+		used, available, limit, ok := l.CreditLineUtilization(cl.Account, cl.Currency)
+		if !ok {
+			// Revoked between the list snapshot and the utilization
+			// read: the line is gone, so it leaves the inventory.
+			continue
+		}
+		rows = append(rows, creditLineListRow{
+			Account:        cl.Account,
+			Currency:       cl.Currency,
+			LimitCents:     limit,
+			UsedCents:      used,
+			AvailableCents: available,
+			RateBps:        cl.RateBps,
+			GrantedAt:      cl.GrantedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"credit_lines": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -18794,6 +18847,10 @@ func (s *server) handler() http.Handler {
 	// recording one.
 	mux.HandleFunc("GET /collateral/{account}/coverage", s.handleGetCollateralCoverage)
 	mux.HandleFunc("GET /credit-lines", s.handleGetCreditLine)
+	// LG-566: credit-line book inventory — every granted line with
+	// live utilization, so the book can be audited without guessing
+	// account names for the single-line read.
+	mux.HandleFunc("GET /credit-lines/list", s.handleListCreditLines)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
