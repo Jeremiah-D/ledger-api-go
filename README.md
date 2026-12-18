@@ -7123,6 +7123,10 @@ carries the repair record ID. `GET /metrics` counts applies as
 - `GET /exports/pain001/{msgid}/status` — 指令记录：`msg_id`、`state`、
   `exported_at`、`tx_count`、`ctrl_sum_cents`、`currency` 与逐笔状态。
   未知 `msg_id` → `404`。
+- `GET /exports/pain001/instructions` — 全部指令记录按 `msg_id` 排序的
+  清单（信封 `{"pain_instructions":[...]}`，空为 `[]`），可用
+  `?state=registered|exported|accepted|rejected|settled` 与 `?currency=`
+  过滤（两者取交集；未知 state → `400`，未知 currency → 空清单）。
 - `POST /exports/pain001/{msgid}/receipts` — 录入银行回执（pain.002
   风格），body 为 `{"receipts":[{"tx_id":"…","status":"accepted|rejected","reason":"…"}]}`。
   空批量 → `400`；未知 `msg_id` → `404`；未知 `tx_id`、未知状态、非法

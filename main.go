@@ -8704,6 +8704,70 @@ type pain001ReceiptsRequest struct {
 	Receipts []pain001ReceiptRequest `json:"receipts"`
 }
 
+// handleListPainInstructions implements GET
+// /exports/pain001/instructions (LG-560): lists every pain.001
+// payment-instruction lifecycle record sorted by MsgID, the operator
+// inventory of exported instructions — which still await bank
+// receipts, which were accepted, rejected, or settled — without
+// knowing each deterministic MsgId up front. ?state=registered|
+// exported|accepted|rejected|settled and ?currency= narrow the list
+// — exact, case-sensitive, no normalization, TrimSpace'd; missing,
+// empty, or whitespace-only means no filter. Any other state value
+// is 400 naming the five states (never an empty list; "registered"
+// is a valid filter even though exports move straight to exported,
+// so it normally matches nothing), while an unknown currency is an
+// empty list, never 404. Present filters compose as an intersection
+// by MsgID, MsgID order kept. The envelope is
+// {"pain_instructions": [...]}, empty is [], never null. Read-only:
+// no audit event, no metrics. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly
+// like the single-instruction status read (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/exports/pain001/instructions
+//	curl -s 'localhost:8080/exports/pain001/instructions?state=exported&currency=USD'
+func (s *server) handleListPainInstructions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	var lists [][]ledger.PainInstruction
+	if state := strings.TrimSpace(q.Get("state")); state != "" {
+		byState, err := s.ledgerFor(r).ListPainInstructionsByState(state)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state: want registered, exported, accepted, rejected, or settled"})
+			return
+		}
+		lists = append(lists, byState)
+	}
+	if currency := strings.TrimSpace(q.Get("currency")); currency != "" {
+		lists = append(lists, s.ledgerFor(r).ListPainInstructionsByCurrency(currency))
+	}
+	var instructions []ledger.PainInstruction
+	if len(lists) == 0 {
+		instructions = s.ledgerFor(r).ListPainInstructions()
+	} else {
+		instructions = lists[0]
+		for _, other := range lists[1:] {
+			keep := make(map[string]struct{}, len(other))
+			for _, rec := range other {
+				keep[rec.MsgID] = struct{}{}
+			}
+			next := make([]ledger.PainInstruction, 0, len(instructions))
+			for _, rec := range instructions {
+				if _, ok := keep[rec.MsgID]; ok {
+					next = append(next, rec)
+				}
+			}
+			instructions = next
+		}
+	}
+	if instructions == nil {
+		instructions = []ledger.PainInstruction{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pain_instructions": instructions})
+}
+
 // handlePain001Status implements GET /exports/pain001/{msgid}/status
 // (LG-99): the payment instruction's lifecycle record — msg_id, state,
 // exported_at, tx_count, ctrl_sum_cents, currency, and the per-tx
@@ -18543,6 +18607,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/pain007", s.handlePain007Export)
 	mux.HandleFunc("GET /exports/mt101", s.handleMT101Export)
 	mux.HandleFunc("POST /exports/mt101/apply", s.handleMT101Apply)
+	mux.HandleFunc("GET /exports/pain001/instructions", s.handleListPainInstructions)
 	mux.HandleFunc("GET /exports/pain001/{msgid}/status", s.handlePain001Status)
 	mux.HandleFunc("POST /exports/pain001/{msgid}/receipts", s.handlePain001Receipts)
 	mux.HandleFunc("POST /exports/pain001/{msgid}/settle", s.handlePain001Settle)

@@ -33,6 +33,11 @@ var (
 	// no receipts: an empty batch records nothing, so it is a client
 	// error rather than a no-op success.
 	ErrEmptyPain001Receipts = errors.New("ledger: pain.001 receipts batch is empty")
+	// ErrInvalidPain001State is returned when a list filter names a
+	// state outside the payment-instruction lifecycle vocabulary
+	// (registered/exported/accepted/rejected/settled): unknown states
+	// are refused, not treated as a filter that matches nothing.
+	ErrInvalidPain001State = errors.New("ledger: invalid pain.001 instruction state: want registered, exported, accepted, rejected, or settled")
 )
 
 // Payment-instruction lifecycle states (see PainInstruction). The
@@ -179,6 +184,63 @@ func (l *Ledger) PainInstruction(msgID string) (PainInstruction, bool) {
 		return PainInstruction{}, false
 	}
 	return painInstructionSnapshotLocked(rec), true
+}
+
+// ListPainInstructions returns every payment-instruction lifecycle
+// record sorted by MsgID (LG-560): the read side of the registry, for
+// the operator inventory — which instructions are still exported
+// awaiting bank receipts, which were accepted, rejected, or settled —
+// without knowing each deterministic MsgId up front. Rows are deep
+// copies (Txs included), so callers cannot mutate ledger state
+// through them, and the empty registry is a non-nil empty slice.
+func (l *Ledger) ListPainInstructions() []PainInstruction {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.painInstructionsLocked()
+}
+
+// ListPainInstructionsByState returns the lifecycle records in one
+// instruction-level state (LG-560): the state-filtered half of the
+// ListPainInstructions view, for the operator queues. The MsgID
+// order, Txs copies, and non-nil empty slice are
+// ListPainInstructions' — this only adds the state predicate. An
+// unknown state string (including the empty string, which is not a
+// state — callers wanting the full list use ListPainInstructions) is
+// ErrInvalidPain001State, 400-class at the HTTP layer; the match is
+// exact and case-sensitive, with no normalization. "registered" is a
+// valid filter value even though it is transient in practice:
+// ExportPain001 moves every record straight to exported, so the
+// filter normally matches nothing.
+func (l *Ledger) ListPainInstructionsByState(state string) ([]PainInstruction, error) {
+	if !pain001ValidState(state) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidPain001State, state)
+	}
+	all := l.ListPainInstructions()
+	out := make([]PainInstruction, 0, len(all))
+	for _, rec := range all {
+		if rec.State == state {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// ListPainInstructionsByCurrency returns the lifecycle records
+// exported in one currency (LG-560): the currency-filtered half of
+// the ListPainInstructions view. An unknown currency is a non-nil
+// empty slice, never an error — the filter simply matches nothing.
+// The MsgID order and Txs copies are ListPainInstructions'. The match
+// is exact and case-sensitive, with no normalization: a mixed-
+// currency export records "MIXED" and matches only that literal.
+func (l *Ledger) ListPainInstructionsByCurrency(currency string) []PainInstruction {
+	all := l.ListPainInstructions()
+	out := make([]PainInstruction, 0, len(all))
+	for _, rec := range all {
+		if rec.Currency == currency {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // painInstructionSnapshotLocked deep-copies a record. Callers must hold
