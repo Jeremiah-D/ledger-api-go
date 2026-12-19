@@ -6047,6 +6047,61 @@ func (s *server) handleListPositivePayExceptions(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, map[string]any{"exceptions": rows})
 }
 
+// handleListClearingBatches implements GET /clearing-batches
+// (LG-571): the net-settlement batch inventory sorted by batch ID,
+// so an operator can see every batch's held legs and — once
+// settled — its journaled entry IDs, without process-internal
+// access. The envelope is {"clearing_batches": [...]}; empty is
+// [], never null. Rows carry the ClearingBatch JSON shape
+// including the full legs. ?status= narrows to one lifecycle
+// state (open, settled, or cancelled; anything else is 400
+// invalid status) and ?currency= keeps batches holding at least
+// one leg in that currency; both filters intersect, and a valid
+// filter with no match is an empty list, not a 404. Pure read:
+// no settle, no cancel, no audit event, no state change — the
+// lifecycle stays on the Go API (Open/Settle/CancelClearingBatch).
+// The API-key scope gate needs read:ledger for every GET, so the
+// bare list is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/clearing-batches
+//	curl -s 'localhost:8080/clearing-batches?status=open&currency=USD'
+func (s *server) handleListClearingBatches(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", ledger.ClearingOpen, ledger.ClearingSettled, ledger.ClearingCancelled:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want open, settled, or cancelled"})
+		return
+	}
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	batches := s.ledgerFor(r).ClearingBatches()
+	rows := make([]ledger.ClearingBatch, 0, len(batches))
+	for _, batch := range batches {
+		if status != "" && batch.Status != status {
+			continue
+		}
+		if currency != "" {
+			matched := false
+			for _, leg := range batch.Legs {
+				if leg.Currency == currency {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		rows = append(rows, batch)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clearing_batches": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19079,6 +19134,9 @@ func (s *server) handler() http.Handler {
 	// stuck presented check with reason and adjudication state,
 	// read-only.
 	mux.HandleFunc("GET /positive-pay/exceptions", s.handleListPositivePayExceptions)
+	// LG-571: clearing-batch inventory — every net-settlement
+	// batch with its held legs and settled entry IDs, read-only.
+	mux.HandleFunc("GET /clearing-batches", s.handleListClearingBatches)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

@@ -11831,7 +11831,12 @@ settled batch is rejected. Every transition is audited
 `clearing_batch_cancelled`). Re-settling a settled batch returns it
 unchanged. `Reconcile` lists every batch (`id`, `status`, `legs`,
 `currencies`, `settled_at`) on the report, so the operator can always
-see which batches produced the rows on the books. Like netting
+see which batches produced the rows on the books. `GET /clearing-batches`
+lists every batch in full (legs, status, settled `entry_ids`),
+sorted by ID, with `?status=` (`open`/`settled`/`cancelled`) and
+`?currency=` (any leg in that currency) filters intersecting;
+it is a pure read — opening, settling, and cancelling stay on
+the Go API. Like netting
 sessions, batches are in-memory only and do not round-trip through
 disaster-recovery snapshots — the journaled net rows do.
 
