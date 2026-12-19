@@ -5901,6 +5901,43 @@ func (s *server) handleListCreditLines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"credit_lines": rows})
 }
 
+// handleListAllocationRules implements GET /allocation-rules
+// (LG-568): every registered cost allocation rule sorted by ID, so
+// an operator can inventory the month-end split book — source
+// account, target weights summing to 10000 — without reading code.
+// The envelope is {"allocation_rules": [...], "version": n} where
+// version is the rule-set mutation counter (AllocationRuleVersion);
+// empty is [], never null. ?source= narrows to rules whose source
+// account matches exactly; an unknown source is an empty list, not
+// a 404. Rows carry the AllocationRule JSON shape including the
+// full targets. Pure read: no AllocateCost trigger, no audit
+// event, no version bump. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/allocation-rules
+//	curl -s 'localhost:8080/allocation-rules?source=fee-clearing'
+func (s *server) handleListAllocationRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	l := s.ledgerFor(r)
+	source := r.URL.Query().Get("source")
+	rules := l.AllocationRules()
+	rows := make([]ledger.AllocationRule, 0, len(rules))
+	for _, rule := range rules {
+		if source != "" && string(rule.Source) != source {
+			continue
+		}
+		rows = append(rows, rule)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allocation_rules": rows,
+		"version":          l.AllocationRuleVersion(),
+	})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -18923,6 +18960,9 @@ func (s *server) handler() http.Handler {
 	// live utilization, so the book can be audited without guessing
 	// account names for the single-line read.
 	mux.HandleFunc("GET /credit-lines/list", s.handleListCreditLines)
+	// LG-568: allocation rule inventory — every registered
+	// month-end split rule with its targets, read-only.
+	mux.HandleFunc("GET /allocation-rules", s.handleListAllocationRules)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

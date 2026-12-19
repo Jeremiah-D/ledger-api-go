@@ -3405,7 +3405,7 @@ curl -s -X POST localhost:8080/entries \
 # 422 {"error":"ledger: posting would exceed the account's monthly spend budget"}
 ```
 
-### Cost allocation rules (Go API: `SetAllocationRule` / `AllocateCost`)
+### Cost allocation rules (`GET /allocation-rules`; Go API: `SetAllocationRule` / `AllocateCost`)
 
 Month-end cost allocation for payment fintech: a shared expense (a
 platform fee, a processing bill) booked against one expense account is
@@ -3456,6 +3456,17 @@ receipt, dup, err := l.AllocateCost("platform-fee", 10000, "USD")
 // 3 legs: merchant-a 5000 / merchant-b 3000 / merchant-c 2000,
 // fee-clearing credited 10000 — atomic, or nothing.
 ```
+
+Operators can inventory the registered rules over HTTP with
+`GET /allocation-rules`: the envelope is
+`{"allocation_rules": [...], "version": n}` — every rule sorted by
+ID with its full targets, plus the rule-set mutation counter — and
+an empty book is `[]`, never null. `?source=<account>` narrows to
+rules whose source account matches exactly (an unknown source
+returns an empty list, not a 404). The read is pure: it never
+triggers `AllocateCost`, writes no audit event, and bumps no
+version; rule registration and allocation themselves stay on the
+Go API above.
 
 ### Sanctions/denylist screening (`POST /denylist`)
 
