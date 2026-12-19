@@ -527,7 +527,12 @@ curl -s -X POST localhost:8080/transfers/tx-2026-007/reject \
   lifecycle queue; an unknown status is `400` naming the enum, and the
   read never sweeps, so a pending review past its `expires_at` reads
   `expired` — expiry is lazy — while the stored record stays pending
-  until the expire sweep marks it).
+  until the expire sweep marks it). One review is also readable on
+  its own (`GET /transfers/reviews/{id}`, the full record in the same
+  shape as a list row — frozen legs, threshold, decision provenance —
+  with the same lazy-expiry read; an unknown transfer ID is `404` and
+  a blank ID is `400`), so checking a single decision never means
+  pulling the whole queue.
 - Replaying the transfer's `idempotency_key` while the review is pending
   returns the review receipt (`duplicate: true`, `review_status:
   "pending_review"`) instead of freezing twice.

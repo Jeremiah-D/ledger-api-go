@@ -1144,6 +1144,76 @@ func (s *server) handleListTransferReviews(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"transfer_reviews": reviews})
 }
 
+// handleGetTransferReview implements GET /transfers/reviews/{id}
+// (LG-567): the single-record twin of the LG-555 list — an operator
+// holding one transfer ID reads that review's frozen legs, threshold,
+// and decision provenance without pulling the full queue. The body is
+// the full review record, the same shape as a list row (no envelope).
+// Unknown transfer ID is 404, a blank (whitespace-only) id is 400,
+// non-GET is 405. A pending review past its expires_at reads expired
+// — expiry is lazy, exactly as in the list — but the read never
+// sweeps: the stored record keeps its pending status and no audit
+// event lands until POST /transfers/reviews/expire or the background
+// sweeper marks it. Read-only otherwise: no audit event, no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the
+// single read is covered exactly like the list (see
+// apiKeyRequiredScope). Route note: GET /transfers/reviews/{id} and
+// GET /transfers/{id}/fee-split overlap at /transfers/reviews/fee-split
+// with neither pattern more specific, so net/http's mux refuses to
+// register both; the two share the GET /transfers/{a}/{b} dispatcher
+// (handleGetTransferSubresource), where the literal "reviews" segment
+// wins — a transfer literally named "reviews" keeps its approve/reject
+// routes but its fee-split read is shadowed by the review lookup.
+//
+//	curl -s localhost:8080/transfers/reviews/tx-large
+func (s *server) handleGetTransferReview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "transfer id required"})
+		return
+	}
+	review, ok := s.ledgerFor(r).GetTransferReview(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "transfer review not found"})
+		return
+	}
+	// Lazy expiry, copy-only, mirroring the list rows
+	// (copyTransferReview): a lapsed pending review reads expired
+	// while the stored record stays pending for the sweep.
+	if review.Status == ledger.ReviewStatusPending && !review.ExpiresAt.IsZero() && !time.Now().Before(review.ExpiresAt) {
+		review.Status = ledger.ReviewStatusExpired
+	}
+	writeJSON(w, http.StatusOK, review)
+}
+
+// handleGetTransferSubresource dispatches GET /transfers/{a}/{b}, the
+// shared pattern for GET /transfers/reviews/{id} (LG-567) and
+// GET /transfers/{id}/fee-split, which net/http's mux cannot register
+// side by side (they overlap at /transfers/reviews/fee-split with
+// neither more specific). The literal "reviews" segment wins the
+// overlap; any other second segment is 404.
+func (s *server) handleGetTransferSubresource(w http.ResponseWriter, r *http.Request) {
+	a, b := r.PathValue("a"), r.PathValue("b")
+	switch {
+	case a == "reviews" && (b == "approve" || b == "expire"):
+		// POST-only literal subroutes: keep the mux's old 405 for a
+		// GET instead of reading them as review IDs.
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	case a == "reviews":
+		r.SetPathValue("id", b)
+		s.handleGetTransferReview(w, r)
+	case b == "fee-split":
+		r.SetPathValue("id", a)
+		s.handleGetTransferFeeSplit(w, r)
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	}
+}
+
 // handleExpireReviews implements POST /transfers/reviews/expire: marks
 // every pending review whose expiry has passed as expired, releasing its
 // frozen funds, and reports how many were marked. It is the manual
@@ -18716,7 +18786,9 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /transfers/reviews/approve", s.handleBatchApproveTransferReviews)
 	mux.HandleFunc("POST /transfers/{id}/approve", s.handleApproveTransferReview)
 	mux.HandleFunc("POST /transfers/{id}/reject", s.handleRejectTransferReview)
-	mux.HandleFunc("GET /transfers/{id}/fee-split", s.handleGetTransferFeeSplit)
+	// GET /transfers/reviews/{id} (LG-567) and GET /transfers/{id}/fee-split
+	// share one dispatcher pattern; see handleGetTransferSubresource.
+	mux.HandleFunc("GET /transfers/{a}/{b}", s.handleGetTransferSubresource)
 	mux.HandleFunc("POST /transfer-schedules", s.handleCreateTransferSchedule)
 	mux.HandleFunc("GET /transfer-schedules", s.handleListTransferSchedules)
 	mux.HandleFunc("GET /transfer-schedules/{id}", s.handleGetTransferSchedule)
