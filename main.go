@@ -5938,6 +5938,69 @@ func (s *server) handleListAllocationRules(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// handleListAutoSweepRules implements GET /autosweep/rules
+// (LG-569): every registered auto-sweep rule sorted by ID with its
+// last firing time, so an operator can inventory the treasury
+// sweep book — trigger kind, sources, target, threshold or cutoff,
+// enabled state — and see when each rule last fired, without
+// reading process wiring. Rules are in-memory operational config
+// (they do not round-trip through snapshots), so this read is the
+// only way to confirm what is live in the running process. The
+// envelope is {"rules": [{"rule": {...}, "last_run_at": ...}]};
+// empty is [], never null, and disabled rules are listed too
+// (registered but never firing is exactly what an inventory must
+// show). ?kind= narrows to one trigger kind (threshold, periodic,
+// or target-balance; anything else is 400 invalid kind) and
+// ?enabled=true|false narrows by enabled state (anything else is
+// 400 invalid enabled); both filters intersect, and a valid
+// filter with no match is an empty list, not a 404. Pure read:
+// no RunAutoSweepRules trigger, no audit event, no version bump.
+// The API-key scope gate needs read:ledger for every GET, so the
+// bare list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/autosweep/rules
+//	curl -s 'localhost:8080/autosweep/rules?kind=periodic&enabled=true'
+func (s *server) handleListAutoSweepRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch ledger.AutoSweepRuleKind(kind) {
+	case "", ledger.AutoSweepThreshold, ledger.AutoSweepPeriodic, ledger.AutoSweepTargetBalance:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid kind: want threshold, periodic, or target-balance"})
+		return
+	}
+	enabled := strings.TrimSpace(r.URL.Query().Get("enabled"))
+	var wantEnabled *bool
+	switch enabled {
+	case "":
+	case "true":
+		v := true
+		wantEnabled = &v
+	case "false":
+		v := false
+		wantEnabled = &v
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid enabled: want true or false"})
+		return
+	}
+	statuses := s.ledgerFor(r).ListAutoSweepRules()
+	rows := make([]ledger.AutoSweepRuleStatus, 0, len(statuses))
+	for _, st := range statuses {
+		if kind != "" && string(st.Rule.Kind) != kind {
+			continue
+		}
+		if wantEnabled != nil && st.Rule.Enabled != *wantEnabled {
+			continue
+		}
+		rows = append(rows, st)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -18963,6 +19026,9 @@ func (s *server) handler() http.Handler {
 	// LG-568: allocation rule inventory — every registered
 	// month-end split rule with its targets, read-only.
 	mux.HandleFunc("GET /allocation-rules", s.handleListAllocationRules)
+	// LG-569: auto-sweep rule inventory — every registered
+	// treasury sweep rule with its last firing time, read-only.
+	mux.HandleFunc("GET /autosweep/rules", s.handleListAutoSweepRules)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

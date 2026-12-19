@@ -1390,9 +1390,8 @@ err := l.RegisterAutoSweepRule(ledger.AutoSweepRule{
     Enabled:        true,
 })
 
-// Cron entry point, e.g. every 5 minutes:
-//   */5 * * * * curl -s -X POST localhost:8080/autosweep/run >/dev/null
-// (wire RunAutoSweepRules to an operator endpoint or call it directly)
+// Scheduler entry point, e.g. every 5 minutes from cron/systemd
+// driving the embedding process (there is no HTTP trigger):
 results := l.RunAutoSweepRules(time.Now().UTC())
 for _, r := range results {
     if r.Fired && r.Error != nil {
@@ -1419,6 +1418,14 @@ registration and removal are audited as `autosweep_rule_registered` /
 `autosweep_rule_unregistered`. Rules are in-memory operational config —
 they do not round-trip through disaster-recovery snapshots, so register
 them at process start alongside the other operator wiring.
+
+Because the rules live only in the running process, operators inventory
+what is actually live over HTTP: `GET /autosweep/rules` lists every
+registered rule sorted by ID with its `last_run_at` firing time
+(disabled rules included), narrowable with `?kind=threshold|periodic|target-balance`
+and `?enabled=true|false` (the two filters intersect; an invalid value
+is a 400). The read is pure — it never fires a rule and writes no audit
+event — and needs the usual `read:ledger` API-key scope.
 
 A live rule can be revised in place with `ReviseAutoSweepRule` /
 `ReviseAutoSweepRuleCtx` — no unregister/re-register gap, no lost
