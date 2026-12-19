@@ -3674,7 +3674,13 @@ Every step is audited (`positive_pay_issued`, `positive_pay_cleared`,
 `positive_pay_stop_released`) with check number,
 reason, and decision only — never the payee name. `GetPositivePayException`
 and `ListPositivePayExceptions` (sorted by account, then number) read
-the queue. This module books no journal entries itself: the caller
+the queue. The queue is also readable over HTTP:
+`GET /positive-pay/exceptions` returns `{"exceptions": [...]}` sorted
+by account, then number (empty is `[]`), each row carrying the full
+presented check; `?status=pending|paid|returned` (anything else is
+400) and `?account=` filter and intersect. The read is pure — no
+adjudication, no audit event — and needs the default `read:ledger`
+scope like the other operator GETs. This module books no journal entries itself: the caller
 posts only cleared checks through the normal posting path. It is
 orthogonal to mandate pre-authorization (an electronic-mandate hold,
 not a paper-check presentment), and the register is process-local

@@ -161,11 +161,11 @@ type IssuedCheck struct {
 // PresentedCheck is a check presented for payment, to compare against
 // the issued-check register.
 type PresentedCheck struct {
-	Account     AccountID
-	Number      string
-	AmountMinor int64
-	Currency    string
-	Payee       string
+	Account     AccountID `json:"account"`
+	Number      string    `json:"number"`
+	AmountMinor int64     `json:"amount_minor"`
+	Currency    string    `json:"currency"`
+	Payee       string    `json:"payee"`
 }
 
 // PositivePayException is one entry in the exception queue: a

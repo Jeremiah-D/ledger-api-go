@@ -6001,6 +6001,52 @@ func (s *server) handleListAutoSweepRules(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rows})
 }
 
+// handleListPositivePayExceptions implements GET
+// /positive-pay/exceptions (LG-570): the check-fraud exception
+// queue sorted by account then check number, so an operator can
+// see which presented checks are stuck, why (reason), and in what
+// adjudication state, without process-internal access. The
+// envelope is {"exceptions": [...]}; empty is [], never null.
+// Rows carry the PositivePayException JSON shape including the
+// full presented check. ?status= narrows to one adjudication
+// state (pending, paid, or returned; anything else is 400
+// invalid status) and ?account= narrows to one drawn-on account
+// exactly; both filters intersect, and a valid filter with no
+// match is an empty list, not a 404. Pure read: no adjudication,
+// no audit event, no state change — pay/return stays on the Go
+// API (DecidePositivePayException). The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/positive-pay/exceptions
+//	curl -s 'localhost:8080/positive-pay/exceptions?status=pending&account=ops-checking'
+func (s *server) handleListPositivePayExceptions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", ledger.PositivePayExceptionPending, ledger.PositivePayExceptionPaid, ledger.PositivePayExceptionReturned:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want pending, paid, or returned"})
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	exceptions := s.ledgerFor(r).ListPositivePayExceptions()
+	rows := make([]ledger.PositivePayException, 0, len(exceptions))
+	for _, exc := range exceptions {
+		if status != "" && exc.Status != status {
+			continue
+		}
+		if account != "" && string(exc.Account) != account {
+			continue
+		}
+		rows = append(rows, exc)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"exceptions": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19029,6 +19075,10 @@ func (s *server) handler() http.Handler {
 	// LG-569: auto-sweep rule inventory — every registered
 	// treasury sweep rule with its last firing time, read-only.
 	mux.HandleFunc("GET /autosweep/rules", s.handleListAutoSweepRules)
+	// LG-570: positive-pay exception queue inventory — every
+	// stuck presented check with reason and adjudication state,
+	// read-only.
+	mux.HandleFunc("GET /positive-pay/exceptions", s.handleListPositivePayExceptions)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
