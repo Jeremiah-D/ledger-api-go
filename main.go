@@ -6203,6 +6203,55 @@ func (s *server) handleListInstallmentPlans(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"installment_plans": rows})
 }
 
+// handleListFXLimitOrders implements GET /fx-limit-orders
+// (LG-574): the FX limit-order book in placement order, so an
+// operator can see every resting, filled, cancelled, and expired
+// order — its pair, side, limit price, and fill progress —
+// without process-internal access. The envelope is
+// {"limit_orders": [...]}; empty is [], never null. Rows carry
+// the LimitOrder JSON shape. ?state= narrows to one lifecycle
+// state (pending, filled, cancelled, or expired; anything else
+// is 400 invalid state) and ?from_currency= narrows to one
+// source currency exactly; both filters intersect, and a valid
+// filter with no match is an empty list, not a 404. Pure read:
+// it never runs the MatchLimitOrders sweep (a pending order past
+// its expiry stays pending in the list until a sweep retires
+// it), emits no audit event, and changes no state — placement,
+// cancellation, and matching stay on the Go API
+// (PlaceLimitOrder, CancelLimitOrder, MatchLimitOrders). The
+// API-key scope gate needs read:ledger for every GET, so the
+// bare list is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-limit-orders
+//	curl -s 'localhost:8080/fx-limit-orders?state=pending&from_currency=USD'
+func (s *server) handleListFXLimitOrders(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	switch ledger.LimitOrderState(state) {
+	case "", ledger.LimitOrderPending, ledger.LimitOrderFilled, ledger.LimitOrderCancelled, ledger.LimitOrderExpired:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state: want pending, filled, cancelled, or expired"})
+		return
+	}
+	fromCurrency := strings.TrimSpace(r.URL.Query().Get("from_currency"))
+	orders := s.ledgerFor(r).LimitOrders()
+	rows := make([]ledger.LimitOrder, 0, len(orders))
+	for _, order := range orders {
+		if state != "" && order.State != ledger.LimitOrderState(state) {
+			continue
+		}
+		if fromCurrency != "" && order.FromCurrency != fromCurrency {
+			continue
+		}
+		rows = append(rows, order)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"limit_orders": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19242,6 +19291,9 @@ func (s *server) handler() http.Handler {
 	// LG-572: installment-plan inventory — every plan with its
 	// lifecycle state and posted-period progress, read-only.
 	mux.HandleFunc("GET /installment-plans", s.handleListInstallmentPlans)
+	// LG-574: FX limit-order book inventory — every order with
+	// its pair, limit price, and fill progress, read-only.
+	mux.HandleFunc("GET /fx-limit-orders", s.handleListFXLimitOrders)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

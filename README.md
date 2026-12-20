@@ -5665,6 +5665,14 @@ corporate treasury desks park target-rate conversions (payroll,
 supplier settlement) and the ledger executes them when the market
 arrives.
 
+`GET /fx-limit-orders` (LG-574) lists the whole book in
+placement order (pair, side, limit price, and fill progress
+included) in a `{"limit_orders": [...]}` envelope, with
+`?state=` (`pending`/`filled`/`cancelled`/`expired`) and
+`?from_currency=` filters intersecting; it is a pure read that
+never runs the `MatchLimitOrders` sweep — placement,
+cancellation, and matching stay on the Go API.
+
 ```go
 l.PlaceLimitOrder(ledger.LimitOrder{
     ID: "lo-payroll-eur", FromAccount: "treasury", ToAccount: "payroll-eur",
