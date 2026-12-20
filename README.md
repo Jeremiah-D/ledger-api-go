@@ -5063,6 +5063,15 @@ own key namespace honoring `LEDGER_IDEMPOTENCY_TTL`. Plans are
 in-memory only and do not round-trip through disaster-recovery
 snapshots — the journaled period rows do, so the money is safe.
 
+`GET /installment-plans` (LG-572) lists every plan sorted by ID
+(status, rule, currency, and `posted_periods` progress included)
+in an `{"installment_plans": [...]}` envelope, with `?status=`
+(`active`/`overdue`/`settled_early`/`completed`/`cancelled`),
+`?rule=` (`monthly`/`weekly`/`daily`), and `?currency=` filters
+intersecting; it is a pure read that never sweeps due periods —
+opening, sweeping, early settlement, and cancellation stay on the
+Go API.
+
 **Rule amendment (LG-264):** `AmendInstallmentPlanRule` revises a
 live plan's billing rule in place — the first installment-plan
 revision, following the transfer-schedule amendments (LG-253–LG-263):

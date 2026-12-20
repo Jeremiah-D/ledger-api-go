@@ -6102,6 +6102,66 @@ func (s *server) handleListClearingBatches(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"clearing_batches": rows})
 }
 
+// handleListInstallmentPlans implements GET /installment-plans
+// (LG-572): the installment-plan inventory sorted by plan ID, so
+// an operator can see every plan's lifecycle state and collection
+// progress (posted_periods) — in particular which plans are
+// overdue — without process-internal access. The envelope is
+// {"installment_plans": [...]}; empty is [], never null. Rows
+// carry the InstallmentPlan JSON shape. ?status= narrows to one
+// lifecycle state (active, overdue, settled_early, completed, or
+// cancelled; anything else is 400 invalid status), ?rule=
+// narrows to one billing rule (monthly, weekly, or daily;
+// anything else is 400 invalid rule), and ?currency= narrows to
+// one currency exactly; all three filters intersect, and a valid
+// filter with no match is an empty list, not a 404. Pure read:
+// it never sweeps due periods, emits no audit event, and changes
+// no state — opening, sweeping, early settlement, and
+// cancellation stay on the Go API (OpenInstallmentPlan,
+// InstallmentsDue, SettleInstallmentEarly,
+// CancelInstallmentPlan). The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/installment-plans
+//	curl -s 'localhost:8080/installment-plans?status=overdue&rule=monthly&currency=EUR'
+func (s *server) handleListInstallmentPlans(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", ledger.InstallmentActive, ledger.InstallmentOverdue, ledger.InstallmentSettledEarly, ledger.InstallmentCompleted, ledger.InstallmentCancelled:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, overdue, settled_early, completed, or cancelled"})
+		return
+	}
+	rule := strings.TrimSpace(r.URL.Query().Get("rule"))
+	switch rule {
+	case "", ledger.InstallmentMonthly, ledger.InstallmentWeekly, ledger.InstallmentDaily:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rule: want monthly, weekly, or daily"})
+		return
+	}
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	plans := s.ledgerFor(r).InstallmentPlans()
+	rows := make([]ledger.InstallmentPlan, 0, len(plans))
+	for _, plan := range plans {
+		if status != "" && plan.Status != status {
+			continue
+		}
+		if rule != "" && plan.Rule != rule {
+			continue
+		}
+		if currency != "" && plan.Currency != currency {
+			continue
+		}
+		rows = append(rows, plan)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installment_plans": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19137,6 +19197,9 @@ func (s *server) handler() http.Handler {
 	// LG-571: clearing-batch inventory — every net-settlement
 	// batch with its held legs and settled entry IDs, read-only.
 	mux.HandleFunc("GET /clearing-batches", s.handleListClearingBatches)
+	// LG-572: installment-plan inventory — every plan with its
+	// lifecycle state and posted-period progress, read-only.
+	mux.HandleFunc("GET /installment-plans", s.handleListInstallmentPlans)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
