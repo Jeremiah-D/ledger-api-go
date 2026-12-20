@@ -1863,7 +1863,15 @@ enter the structured audit chain; when the attempts run out, a
 `mandate_retry_exhausted` outbox event fires so downstream consumers
 can wire it into dunning escalation. Retry policies and pending
 retries are in-memory operational state (like sweeper flags): they do
-not round-trip through snapshots.
+not round-trip through snapshots. The pending queue reads back over
+HTTP at `GET /mandate-retries` — every scheduled retry in
+`(next_retry_at, id)` order as `{"mandate_retries": [...]}` (empty is
+`[]`, never `null`), each row carrying the failed debit, the policy
+snapshot, `next_attempt`, `next_retry_at`, and `last_error`;
+`?mandate_id=` narrows to one mandate (an unknown ID is an empty
+list, never `404`). The read is pure — it never fires a sweep — so
+queue depth and the next firing time are visible before exhaustion,
+not only after it.
 
 **Pre-authorizations on mandates (`POST /mandates/{id}/preauth`,
 代扣预授权 — auth/capture for direct debits):** the fintech

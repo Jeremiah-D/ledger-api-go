@@ -2761,6 +2761,47 @@ func (s *server) handleListMandates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"mandates": mandates})
 }
 
+// handleListMandateRetries implements GET /mandate-retries (LG-573):
+// the pending automatic-retry queue for failed mandate debits, in
+// (next_retry_at, id) order, so an operator can see queue depth, the
+// next attempt and when it fires, and the last error without
+// process-internal access or waiting for the exhaustion outbox
+// event. The envelope is {"mandate_retries": [...]}; empty is [],
+// never null. Rows carry the full MandateRetry JSON shape — the
+// failed debit and the policy snapshot it was scheduled under
+// (backoff entries are time.Duration nanosecond integers, as
+// marshaled). ?mandate_id= narrows to one mandate exactly
+// (TrimSpace'd; missing, empty, or whitespace-only means no
+// filter); an unknown mandate_id is an empty list, never 404.
+// Pure read: it never fires SweepMandateRetries, emits no audit
+// event, and changes no state — installing a policy, sweeping, and
+// cancelling stay on the Go API (SetMandateRetryPolicy,
+// SweepMandateRetries, CancelMandateRetries), and only pending
+// retries are listed (the registry holds no exhausted/succeeded
+// history). The route is a top-level literal segment, clear of the
+// GET /mandates/{id} wildcard, and the API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/mandate-retries
+//	curl -s 'localhost:8080/mandate-retries?mandate_id=sub-acme'
+func (s *server) handleListMandateRetries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	mandateID := strings.TrimSpace(r.URL.Query().Get("mandate_id"))
+	retries := s.ledgerFor(r).PendingMandateRetries()
+	rows := make([]ledger.MandateRetry, 0, len(retries))
+	for _, rt := range retries {
+		if mandateID != "" && rt.MandateID != mandateID {
+			continue
+		}
+		rows = append(rows, rt)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mandate_retries": rows})
+}
+
 // handleGetMandate implements GET /mandates/{id}: the mandate with its
 // effective status (lazy expiry applied). 404 on an unknown mandate.
 func (s *server) handleGetMandate(w http.ResponseWriter, r *http.Request) {
@@ -19076,6 +19117,7 @@ func (s *server) handler() http.Handler {
 	// reconciliation query, lifecycle, and the expiry sweep.
 	mux.HandleFunc("POST /mandates", s.handleCreateMandate)
 	mux.HandleFunc("GET /mandates", s.handleListMandates)
+	mux.HandleFunc("GET /mandate-retries", s.handleListMandateRetries)
 	mux.HandleFunc("POST /mandates/expire", s.handleExpireMandates)
 	mux.HandleFunc("GET /mandates/{id}", s.handleGetMandate)
 	mux.HandleFunc("POST /mandates/{id}/debits", s.handleDebitMandate)
