@@ -726,6 +726,20 @@ func (l *Ledger) Forward(id string) (*FXForward, bool) {
 	return c.copy(), true
 }
 
+// Forwards returns every stored forward contract sorted by ID
+// (LG-575), for operator inspection of the whole book. The
+// returned contracts are copies: mutating them cannot affect
+// the ledger. Pure read: unlike Forward(id), it never runs
+// the lazy-expiry transition, so a booked contract past its
+// settlement grace period still reads as booked here until an
+// ExpireForwards sweep (or a single-contract read) persists
+// the lapse — listing the book must not change it.
+func (l *Ledger) Forwards() []FXForward {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.fxForwardsSnapshotLocked()
+}
+
 // FXForwardPairTotals is the per-pair breakdown of forward contracts in
 // the Reconcile forward_book section: currencies are never summed
 // together, so each directional pair gets its own row, sorted by

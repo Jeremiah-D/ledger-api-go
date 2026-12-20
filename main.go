@@ -6252,6 +6252,56 @@ func (s *server) handleListFXLimitOrders(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"limit_orders": rows})
 }
 
+// handleListFXForwards implements GET /fx-forwards (LG-575):
+// the FX forward book sorted by contract ID, so an operator
+// can see every booked, settled, and cancelled contract — its
+// pair, locked rate, notional, value date, and roll lineage —
+// without process-internal access. The envelope is
+// {"forwards": [...]}; empty is [], never null. Rows carry
+// the FXForward JSON shape. ?status= narrows to one lifecycle
+// status (booked, settled, or cancelled; anything else is
+// 400 invalid status) and ?from_currency= narrows to one
+// source currency exactly; both filters intersect, and a
+// valid filter with no match is an empty list, not a 404.
+// Pure read: it never runs the ExpireForwards sweep or the
+// single-contract lazy expiry (a booked contract past its
+// settlement grace period stays booked in the list until a
+// sweep retires it), emits no audit event, and changes no
+// state — booking, settlement, cancellation, and rollover
+// stay on the Go API (BookForward, SettleForward,
+// CancelForward). The API-key scope gate needs read:ledger
+// for every GET, so the bare list is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-forwards
+//	curl -s 'localhost:8080/fx-forwards?status=booked&from_currency=USD'
+func (s *server) handleListFXForwards(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", ledger.ForwardBooked, ledger.ForwardSettled, ledger.ForwardCancelled:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want booked, settled, or cancelled"})
+		return
+	}
+	fromCurrency := strings.TrimSpace(r.URL.Query().Get("from_currency"))
+	forwards := s.ledgerFor(r).Forwards()
+	rows := make([]ledger.FXForward, 0, len(forwards))
+	for _, fwd := range forwards {
+		if status != "" && fwd.Status != status {
+			continue
+		}
+		if fromCurrency != "" && fwd.FromCurrency != fromCurrency {
+			continue
+		}
+		rows = append(rows, fwd)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forwards": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19294,6 +19344,9 @@ func (s *server) handler() http.Handler {
 	// LG-574: FX limit-order book inventory — every order with
 	// its pair, limit price, and fill progress, read-only.
 	mux.HandleFunc("GET /fx-limit-orders", s.handleListFXLimitOrders)
+	// LG-575: FX forward book inventory — every contract with
+	// its pair, locked rate, and value date, read-only.
+	mux.HandleFunc("GET /fx-forwards", s.handleListFXForwards)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

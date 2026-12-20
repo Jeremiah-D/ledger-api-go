@@ -5685,6 +5685,15 @@ res := l.MatchLimitOrders(time.Now()) // res.Fills, res.Expires
 
 #### FX forwards (Go API: `BookForward`)
 
+`GET /fx-forwards` (LG-575) lists the whole book sorted by
+contract ID (pair, locked rate, notional, value date, and
+roll lineage included) in a `{"forwards": [...]}` envelope,
+with `?status=` (`booked`/`settled`/`cancelled`) and
+`?from_currency=` filters intersecting; it is a pure read
+that never runs the `ExpireForwards` sweep or the
+single-contract lazy expiry — booking, settlement,
+cancellation, and rollover stay on the Go API.
+
 A **forward** books a bilateral rate agreement: convert
 `notional_cents` of `from_currency` into `to_currency` for
 `from_account` → `to_account` at a locked rate on a value date
