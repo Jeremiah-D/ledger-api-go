@@ -11,9 +11,10 @@ import (
 )
 
 // seedMandateRetriesServer builds a ledger with an audit log and
-// no mandates; each test seeds its own. The audit dir is returned
-// so the read-only test can count events around a GET.
-func seedMandateRetriesServer(t *testing.T) (*ledger.Ledger, string, string) {
+// no mandates; each test seeds its own. The audit log and its dir
+// are returned so the read-only test can drain the async writer
+// and count events around a GET.
+func seedMandateRetriesServer(t *testing.T) (*ledger.Ledger, string, string, *ledger.AuditLog) {
 	t.Helper()
 	dir := t.TempDir()
 	al, err := ledger.NewAuditLog(dir)
@@ -24,7 +25,7 @@ func seedMandateRetriesServer(t *testing.T) (*ledger.Ledger, string, string) {
 	l := ledger.New(ledger.WithAuditLog(al))
 	srv := httptest.NewServer(newRouter(l))
 	t.Cleanup(srv.Close)
-	return l, srv.URL, dir
+	return l, srv.URL, dir, al
 }
 
 func mandateRetryRows(t *testing.T, body map[string]any) []map[string]any {
@@ -83,7 +84,7 @@ func mustFailMandateDebit(t *testing.T, l *ledger.Ledger, mandateID, debitID str
 }
 
 func TestHTTPListMandateRetriesEmpty(t *testing.T) {
-	_, url, _ := seedMandateRetriesServer(t)
+	_, url, _, _ := seedMandateRetriesServer(t)
 	code, body := getJSON(t, url+"/mandate-retries")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body=%v)", code, body)
@@ -94,7 +95,7 @@ func TestHTTPListMandateRetriesEmpty(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesRowShape(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	mustSeedRetryMandate(t, l, "m-rt", "cust", []time.Duration{time.Minute, 5 * time.Minute})
 
 	before := time.Now()
@@ -148,7 +149,7 @@ func TestHTTPListMandateRetriesRowShape(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesOrder(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	// Seed out of firing order: 10m, 5m, then 1m backoff.
 	mustSeedRetryMandate(t, l, "m-c", "cust-c", []time.Duration{10 * time.Minute})
 	mustFailMandateDebit(t, l, "m-c", "dbt-c")
@@ -174,7 +175,7 @@ func TestHTTPListMandateRetriesOrder(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesFilterByMandateID(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	mustSeedRetryMandate(t, l, "m-one", "cust-one", []time.Duration{time.Minute})
 	mustFailMandateDebit(t, l, "m-one", "dbt-one")
 	mustSeedRetryMandate(t, l, "m-two", "cust-two", []time.Duration{time.Minute})
@@ -191,7 +192,7 @@ func TestHTTPListMandateRetriesFilterByMandateID(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesUnknownMandateID(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	mustSeedRetryMandate(t, l, "m-rt", "cust", []time.Duration{time.Minute})
 	mustFailMandateDebit(t, l, "m-rt", "dbt-1")
 
@@ -205,7 +206,7 @@ func TestHTTPListMandateRetriesUnknownMandateID(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesWhitespaceFilterIsNoFilter(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	mustSeedRetryMandate(t, l, "m-rt", "cust", []time.Duration{time.Minute})
 	mustFailMandateDebit(t, l, "m-rt", "dbt-1")
 
@@ -219,7 +220,7 @@ func TestHTTPListMandateRetriesWhitespaceFilterIsNoFilter(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesClearsAfterSuccessfulSweep(t *testing.T) {
-	l, url, _ := seedMandateRetriesServer(t)
+	l, url, _, _ := seedMandateRetriesServer(t)
 	mustSeedRetryMandate(t, l, "m-rt", "cust", []time.Duration{time.Minute})
 	mustFailMandateDebit(t, l, "m-rt", "dbt-1")
 
@@ -243,7 +244,7 @@ func TestHTTPListMandateRetriesClearsAfterSuccessfulSweep(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesReadOnly(t *testing.T) {
-	l, url, auditDir := seedMandateRetriesServer(t)
+	l, url, auditDir, al := seedMandateRetriesServer(t)
 	// A 1ns backoff makes the retry due immediately: a GET that
 	// fired a sweep would consume it (and book nothing, payer
 	// still unfunded, but reschedule/exhaust it).
@@ -260,7 +261,33 @@ func TestHTTPListMandateRetriesReadOnly(t *testing.T) {
 		}
 		return len(events)
 	}
+	// The audit writer is asynchronous: seeding enqueues exactly
+	// three events (audit_signing_disabled at construction,
+	// mandate_created, mandate_debit_retry_scheduled), but they
+	// land on disk whenever the writer goroutine runs. Counting
+	// before it drains takes a baseline that is short by however
+	// many seed events are still queued, and those then surface
+	// during the GETs as phantom writes. Wait for the known seed
+	// count to be written before taking the baseline.
+	const seedEvents = 3
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		written, dropped := al.Stats()
+		if dropped != 0 {
+			t.Fatalf("audit events dropped = %d, want 0", dropped)
+		}
+		if written >= seedEvents {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("audit writer wrote %d of %d seed events in 10s", written, seedEvents)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	before := countAudit()
+	if before != seedEvents {
+		t.Fatalf("audit events = %d before GETs, want the %d seed events", before, seedEvents)
+	}
 
 	for i := 0; i < 2; i++ {
 		code, body := getJSON(t, url+"/mandate-retries")
@@ -272,6 +299,12 @@ func TestHTTPListMandateRetriesReadOnly(t *testing.T) {
 			t.Fatalf("rows = %v, want the due retry still pending at attempt 1", rows)
 		}
 	}
+	// Close drains the async writer, so any event a GET wrongly
+	// emitted is on disk before the recount — the comparison is
+	// exact, not a race against the writer.
+	if err := al.Close(); err != nil {
+		t.Fatalf("Close audit log: %v", err)
+	}
 	if after := countAudit(); after != before {
 		t.Errorf("audit events = %d after GETs, want %d (read-only)", after, before)
 	}
@@ -281,7 +314,7 @@ func TestHTTPListMandateRetriesReadOnly(t *testing.T) {
 }
 
 func TestHTTPListMandateRetriesMethodNotAllowed(t *testing.T) {
-	_, url, _ := seedMandateRetriesServer(t)
+	_, url, _, _ := seedMandateRetriesServer(t)
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
 		req, err := http.NewRequest(method, url+"/mandate-retries", nil)
 		if err != nil {
