@@ -3228,6 +3228,14 @@ declarations, and the void is audited as `dividend_voided`. Voiding
 reverses only the journaled legs; it does not claw money back from
 holders already paid out.
 
+`GET /dividends` (LG-577) lists every declared dividend sorted by
+dividend ID (pool, total, currency, record date, per-holder payouts,
+and `voided_at` on fully reversed declarations) in a
+`{"dividends": [...]}` envelope, with `?currency=`, `?pool=`, and
+`?voided=true|false` filters that intersect (any other `voided`
+value is 400); it is a pure read that never declares or voids —
+`DeclareDividend` and `VoidDividend` stay on the Go API.
+
 ### Journal rules (`PUT /rules/{id}` / `DELETE /rules/{id}` / `GET /rules`)
 
 Opt-in automatic journaling: rules that match raw journal postings on

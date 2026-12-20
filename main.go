@@ -6336,6 +6336,61 @@ func (s *server) handleListFtpCurves(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ftp_curves": rows})
 }
 
+// handleListDividends implements GET /dividends (LG-577):
+// every declared dividend sorted by dividend ID, so an
+// operator can see each declaration's pool, total, currency,
+// record date, per-holder payouts, and void marker without
+// process-internal access. The envelope is
+// {"dividends": [...]}; empty is [], never null. Rows carry
+// the DividendReceipt JSON shape (voided_at present only on
+// fully reversed declarations). ?currency= and ?pool= narrow
+// to one currency / pool account exactly, and ?voided=true
+// or ?voided=false narrows to voided or still-live
+// declarations (anything else is 400 invalid voided); all
+// filters intersect, and a valid filter with no match is an
+// empty list, not a 404. Pure read: it never declares or
+// voids a dividend (DeclareDividend and VoidDividend stay on
+// the Go API), emits no audit event, and changes no state.
+// The API-key scope gate needs read:ledger for every GET, so
+// the bare list is covered exactly like the other operator
+// reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/dividends
+//	curl -s 'localhost:8080/dividends?currency=USD&pool=retained-earnings&voided=false'
+func (s *server) handleListDividends(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	voided := strings.TrimSpace(r.URL.Query().Get("voided"))
+	switch voided {
+	case "", "true", "false":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid voided: want true or false"})
+		return
+	}
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	pool := strings.TrimSpace(r.URL.Query().Get("pool"))
+	dividends := s.ledgerFor(r).Dividends()
+	rows := make([]ledger.DividendReceipt, 0, len(dividends))
+	for _, d := range dividends {
+		if currency != "" && d.Currency != currency {
+			continue
+		}
+		if pool != "" && string(d.Pool) != pool {
+			continue
+		}
+		if voided == "true" && d.VoidedAt == nil {
+			continue
+		}
+		if voided == "false" && d.VoidedAt != nil {
+			continue
+		}
+		rows = append(rows, d)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dividends": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19384,6 +19439,9 @@ func (s *server) handler() http.Handler {
 	// LG-576: FTP curve inventory — every configured internal
 	// funding rate curve with its version, read-only.
 	mux.HandleFunc("GET /ftp-curves", s.handleListFtpCurves)
+	// LG-577: dividend inventory — every declaration with its
+	// pool, payouts, and void marker, read-only.
+	mux.HandleFunc("GET /dividends", s.handleListDividends)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
