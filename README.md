@@ -3236,6 +3236,13 @@ and `voided_at` on fully reversed declarations) in a
 value is 400); it is a pure read that never declares or voids —
 `DeclareDividend` and `VoidDividend` stay on the Go API.
 
+`GET /client-money/accounts` (LG-578) lists the sorted IDs of
+every account carrying the client-money mark in an
+`{"accounts": [...]}` envelope (empty is `[]`, never 404);
+account IDs only, no balances, and it is a pure read that never
+marks or unmarks — `MarkClientMoneyAccount` and
+`UnmarkClientMoneyAccount` stay on the Go API.
+
 ### Journal rules (`PUT /rules/{id}` / `DELETE /rules/{id}` / `GET /rules`)
 
 Opt-in automatic journaling: rules that match raw journal postings on

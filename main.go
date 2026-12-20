@@ -6391,6 +6391,36 @@ func (s *server) handleListDividends(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"dividends": rows})
 }
 
+// handleListClientMoneyAccounts implements GET
+// /client-money/accounts (LG-578): the sorted IDs of every
+// account carrying the client-money mark, so an operator or
+// regulator can see exactly which accounts hold segregated
+// client funds without process-internal access. The envelope
+// is {"accounts": [...]}; empty is [], never null, and an
+// empty inventory is 200, not 404. Account IDs only: no
+// balances (the segregation report stays a separate surface)
+// and no own-money accounts. Pure read: it never marks or
+// unmarks an account (MarkClientMoneyAccount and
+// UnmarkClientMoneyAccount stay on the Go API), emits no
+// audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/client-money/accounts
+func (s *server) handleListClientMoneyAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	marked := s.ledgerFor(r).ClientMoneyAccounts()
+	accounts := make([]string, 0, len(marked))
+	for _, account := range marked {
+		accounts = append(accounts, string(account))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19442,6 +19472,9 @@ func (s *server) handler() http.Handler {
 	// LG-577: dividend inventory — every declaration with its
 	// pool, payouts, and void marker, read-only.
 	mux.HandleFunc("GET /dividends", s.handleListDividends)
+	// LG-578: client-money account inventory — every marked
+	// (segregated) account ID, sorted, read-only.
+	mux.HandleFunc("GET /client-money/accounts", s.handleListClientMoneyAccounts)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
