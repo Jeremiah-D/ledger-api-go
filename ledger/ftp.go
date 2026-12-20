@@ -296,6 +296,23 @@ func (l *Ledger) FtpCurveFor(currency string) (FtpCurve, bool) {
 	return out, true
 }
 
+// FtpCurves returns every configured FTP rate curve, sorted by
+// currency, with points deep-copied so callers cannot mutate the
+// stored curve. Empty when none is configured. Pure read: it
+// prices nothing, books nothing, and emits no audit event.
+func (l *Ledger) FtpCurves() []FtpCurve {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]FtpCurve, 0, len(l.ftpCurves))
+	for _, c := range l.ftpCurves {
+		row := *c
+		row.Points = append([]FtpTenorPoint(nil), c.Points...)
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Currency < out[j].Currency })
+	return out
+}
+
 // FtpRateBps returns the annualized FTP rate in basis points for
 // (currency, tenorMonths): the curve's rate at the tenor, linearly
 // interpolated between bracketing buckets, clamped to the nearest

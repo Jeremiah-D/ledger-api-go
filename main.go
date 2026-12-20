@@ -6302,6 +6302,40 @@ func (s *server) handleListFXForwards(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"forwards": rows})
 }
 
+// handleListFtpCurves implements GET /ftp-curves (LG-576):
+// every configured funds-transfer-pricing rate curve sorted by
+// currency, so an operator can inventory the internal funding
+// price book — each currency's tenor points, curve version, and
+// last-set time — without process-internal access. The envelope
+// is {"ftp_curves": [...]}; empty is [], never null. Rows carry
+// the FtpCurve JSON shape. ?currency= narrows to one currency
+// exactly; a valid filter with no match is an empty list, not a
+// 404. Pure read: it never prices or books a charge (ChargeFtp
+// stays on the Go API, as do SetFtpCurve and FtpPreview), emits
+// no audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/ftp-curves
+//	curl -s 'localhost:8080/ftp-curves?currency=USD'
+func (s *server) handleListFtpCurves(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	curves := s.ledgerFor(r).FtpCurves()
+	rows := make([]ledger.FtpCurve, 0, len(curves))
+	for _, curve := range curves {
+		if currency != "" && curve.Currency != currency {
+			continue
+		}
+		rows = append(rows, curve)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ftp_curves": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19347,6 +19381,9 @@ func (s *server) handler() http.Handler {
 	// LG-575: FX forward book inventory — every contract with
 	// its pair, locked rate, and value date, read-only.
 	mux.HandleFunc("GET /fx-forwards", s.handleListFXForwards)
+	// LG-576: FTP curve inventory — every configured internal
+	// funding rate curve with its version, read-only.
+	mux.HandleFunc("GET /ftp-curves", s.handleListFtpCurves)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

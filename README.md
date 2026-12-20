@@ -3037,6 +3037,12 @@ a dust charge that rounds to zero books nothing. `Reconcile` discloses
 per-currency `ftp_totals` (cost/revenue/charges, journal-derived so the
 section can never disagree with the books) and `ftp_curve_versions`.
 
+`GET /ftp-curves` (LG-576) lists every configured curve sorted by
+currency (tenor points, version, and last-set time included) in a
+`{"ftp_curves": [...]}` envelope, with a `?currency=` filter; it is
+a pure read that never prices or books a charge — `SetFtpCurve`,
+`FtpPreview`, and `ChargeFtp` stay on the Go API.
+
 ```go
 l := ledger.New(ledger.WithFtpAccounts(ledger.FtpAccounts{
     PoolAccount: "treasury-pool", ExpenseAccount: "ftp-expense", RevenueAccount: "ftp-revenue",
