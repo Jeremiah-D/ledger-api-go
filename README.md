@@ -4939,6 +4939,16 @@ only, like expense claims: contracts, the config, and movements do
 not round-trip through snapshots, while the journaled receipt,
 recognition, and termination rows do.
 
+`GET /deferred-revenues` (LG-579) lists every deferred revenue
+contract sorted by contract ID (customer, total, currency, period
+progress, recognized/remaining amounts, and lifecycle status) in a
+`{"deferred_revenues": [...]}` envelope, with `?customer=`,
+`?status=` (`active`, `completed`, `refunded`, or `recognized`; any
+other value is 400), and `?currency=` filters that intersect; it is
+a pure read that never recognizes a period or terminates a contract
+— `RecognizeRevenue` and `TerminateDeferredRevenue` stay on the Go
+API, and the per-contract movement log is not returned.
+
 ### ACH returns (dishonored entries / 退票拒付)
 
 The other side of an ACH origination: the bank answers the NACHA

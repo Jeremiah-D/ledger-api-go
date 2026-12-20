@@ -6421,6 +6421,60 @@ func (s *server) handleListClientMoneyAccounts(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 
+// handleListDeferredRevenues implements GET
+// /deferred-revenues (LG-579): every deferred revenue contract
+// sorted by contract ID, so an operator can see each upfront
+// receipt's customer, total, currency, period progress, and
+// lifecycle status without process-internal access. The
+// envelope is {"deferred_revenues": [...]}; empty is [], never
+// null. Rows carry the DeferredRevenueContract JSON shape (no
+// movement log — that stays per-contract on the Go API).
+// ?customer=, ?status=, and ?currency= narrow to one customer /
+// status / currency exactly; status must be active, completed,
+// refunded, or recognized (anything else is 400 invalid
+// status); all filters intersect, and a valid filter with no
+// match is an empty list, not a 404. Pure read: it never
+// recognizes a period or terminates a contract
+// (RecognizeRevenue and TerminateDeferredRevenue stay on the Go
+// API, so listing can never trigger lazy recognition), emits no
+// audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/deferred-revenues
+//	curl -s 'localhost:8080/deferred-revenues?customer=acme&status=active&currency=USD'
+func (s *server) handleListDeferredRevenues(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", ledger.DeferredActive, ledger.DeferredCompleted, ledger.DeferredRefunded, ledger.DeferredRecognized:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: want active, completed, refunded, or recognized"})
+		return
+	}
+	customer := strings.TrimSpace(r.URL.Query().Get("customer"))
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	contracts := s.ledgerFor(r).DeferredRevenues()
+	rows := make([]ledger.DeferredRevenueContract, 0, len(contracts))
+	for _, c := range contracts {
+		if customer != "" && c.Customer != customer {
+			continue
+		}
+		if status != "" && c.Status != status {
+			continue
+		}
+		if currency != "" && c.Currency != currency {
+			continue
+		}
+		rows = append(rows, c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deferred_revenues": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19475,6 +19529,10 @@ func (s *server) handler() http.Handler {
 	// LG-578: client-money account inventory — every marked
 	// (segregated) account ID, sorted, read-only.
 	mux.HandleFunc("GET /client-money/accounts", s.handleListClientMoneyAccounts)
+	// LG-579: deferred-revenue contract inventory — every
+	// upfront receipt with its period progress and status,
+	// read-only (listing never recognizes a period).
+	mux.HandleFunc("GET /deferred-revenues", s.handleListDeferredRevenues)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

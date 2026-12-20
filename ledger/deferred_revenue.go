@@ -357,6 +357,24 @@ func (l *Ledger) DeferredRevenuesByCustomer(customer string) []DeferredRevenueCo
 	return out
 }
 
+// DeferredRevenues returns every deferred revenue contract,
+// sorted by contract ID: the full inventory across customers,
+// active and settled alike. The returned contracts are copies —
+// callers cannot mutate the ledger's records through them. It is
+// a pure read: listing never recognizes a period (recognition
+// stays caller-driven via RecognizeRevenue, one call per
+// delivered period).
+func (l *Ledger) DeferredRevenues() []DeferredRevenueContract {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]DeferredRevenueContract, 0, len(l.deferredRevenue))
+	for _, c := range l.deferredRevenue {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 // RecognizeRevenue recognizes exactly one period's share of an
 // active contract: it books one atomic journal entry — debit the
 // configured liability account, credit the configured revenue
