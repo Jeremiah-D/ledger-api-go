@@ -491,11 +491,21 @@ func TestBalanceHistoryConcurrent(t *testing.T) {
 			}
 		}(w)
 	}
+	// Keep the query load running until a tick lands: a fixed
+	// 10-round load only spans ~50ms, and under a loaded -race CI
+	// run the recorder goroutine may not be scheduled at all in
+	// that window (Ticks() stayed 0 with zero tick errors), which
+	// says nothing about recorder correctness. Waiting for the
+	// counter itself — with the load still concurrent, and the
+	// same 5s deadline as the sibling recorder tests — keeps the
+	// assertion meaningful: a recorder that never ticks still
+	// fails it.
+	deadline := time.Now().Add(5 * time.Second)
 	for q := 0; q < 4; q++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := 0; i < 10; i++ {
+			for i := 0; i < 10 || (r.Ticks() == 0 && time.Now().Before(deadline)); i++ {
 				_, _ = QueryBalanceHistory(dir, "cash", "USD", time.Time{}, time.Time{})
 				time.Sleep(5 * time.Millisecond)
 			}

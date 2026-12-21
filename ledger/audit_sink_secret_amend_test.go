@@ -436,7 +436,14 @@ func TestRotateSinkSecretConcurrentPostAndRotate(t *testing.T) {
 
 	// All 20 posts deliver; every signature verifies under one of the
 	// two keys that were live during the race — never a torn mix.
-	waitForSink(t, 10*time.Second, "20 deliveries", func() bool { return cap.count() == 20 })
+	// Wait for the Stats counter itself, not just the capture: the
+	// handler records a delivery on receipt, but sent is incremented
+	// only after the POST returns, so cap.count() == 20 can be
+	// observed with Stats still at 19.
+	waitForSink(t, 10*time.Second, "20 deliveries", func() bool {
+		sent, _, _ := sink.Stats()
+		return cap.count() == 20 && sent == 20
+	})
 	bodies, sigs, _, _ := cap.snapshot()
 	if len(sigs) != 20 {
 		t.Fatalf("deliveries = %d, want 20", len(sigs))
