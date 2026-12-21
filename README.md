@@ -11563,6 +11563,19 @@ clearing a cutoff stays on the Go API
 (`SetSettlementCutoff` / `ClearSettlementCutoff`) and no
 next window is derived.
 
+`GET /anchor-checkpoints` (LG-584) lists the audit-chain
+anchor checkpoints themselves, oldest first, in a
+`{"anchor_checkpoints": [...]}` envelope — each row carries
+the anchored `seq` and `head_hash`, `anchored_at`, the
+signing `key_id` and the `signature`, so an external
+auditor can check the anchored sequence and which key
+attested each head without reading `checkpoints.jsonl` off
+disk; a ledger with no anchor key configured is an empty
+list, not an error. `?key_id=` narrows to one signing key
+(case-insensitive; an unknown or malformed ID is an empty
+list, not a `404`). It is a pure read: anchoring stays on
+`POST /entries/anchor` and no signature is verified.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

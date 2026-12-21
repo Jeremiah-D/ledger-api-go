@@ -6670,6 +6670,49 @@ func (s *server) handleListSettlementCutoffs(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"settlement_cutoffs": rows})
 }
 
+// handleListAnchorCheckpoints implements GET
+// /anchor-checkpoints (LG-584): every audit-chain anchor
+// checkpoint oldest first, so an external auditor can check
+// the anchored seq/head-hash sequence and which signing key
+// attested each head without process-internal access or
+// reading checkpoints.jsonl off disk. The envelope is
+// {"anchor_checkpoints": [...]}; empty is [], never null
+// (including a ledger with no anchor key configured — that
+// is an empty inventory, not an error). Each row carries
+// seq, head_hash, anchored_at, key_id and signature exactly
+// as recorded; no private key material exists in the row.
+// ?key_id= narrows to one signing key (TrimSpace'd and
+// lowercased — key IDs are lowercase hex, so the filter is
+// case-insensitive like the currency-code filters; missing,
+// empty, or whitespace-only means no filter); an unknown or
+// malformed key_id is an empty list, never a 404 or 400,
+// matching the mandate_id filter. Pure read: it never
+// anchors, verifies signatures, books anything, emits an
+// audit event, or changes state (Anchor stays on
+// POST /entries/anchor and the Go API). The API-key scope
+// gate needs read:ledger for every GET, so the bare list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/anchor-checkpoints
+//	curl -s 'localhost:8080/anchor-checkpoints?key_id=ab12cd34ef56ab78'
+func (s *server) handleListAnchorCheckpoints(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	keyID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("key_id")))
+	checkpoints := s.ledgerFor(r).AnchorCheckpoints()
+	rows := make([]ledger.AnchorCheckpoint, 0, len(checkpoints))
+	for _, cp := range checkpoints {
+		if keyID != "" && cp.KeyID != keyID {
+			continue
+		}
+		rows = append(rows, cp)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"anchor_checkpoints": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19743,6 +19786,10 @@ func (s *server) handler() http.Handler {
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
 	mux.HandleFunc("GET /settlement-cutoffs", s.handleListSettlementCutoffs)
+	// LG-584: anchor-checkpoint inventory — every audit-chain
+	// checkpoint oldest first with its signing key, read-only
+	// (listing never anchors or verifies).
+	mux.HandleFunc("GET /anchor-checkpoints", s.handleListAnchorCheckpoints)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
