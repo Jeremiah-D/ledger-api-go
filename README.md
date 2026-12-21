@@ -11532,6 +11532,23 @@ read: setting or removing a fee stays on the Go API
 (`SetCorrespondentFee`, where zero removes the corridor) and
 no estimate is run.
 
+`GET /fx-rate-breakers` (LG-582) lists the configured FX
+rate-move circuit breakers themselves, sorted by
+`(from_currency, to_currency)`, in a
+`{"fx_rate_breakers": [...]}` envelope — each row carries the
+pair's `max_deviation_bps` budget, its anchored mid
+(`anchor_num`/`anchor_den`, `anchor_version`) and
+`tripped`/`tripped_at` (zero time while untripped), with
+`tripped_rate_num`/`den` and `tripped_deviation_bps` once a
+breaker has tripped.
+`?from_currency=` and `?to_currency=` narrow to one side of
+the pair (case-insensitive; a malformed code is a `400`);
+filters intersect and a no-match filter is an empty list, not
+a `404`. It is a pure read: setting or resetting a breaker
+stays on the Go API (`SetFXRateBreaker` /
+`ResetFXRateBreaker`) and no live rate is evaluated, so
+listing can never trip a breaker.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

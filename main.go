@@ -6561,6 +6561,65 @@ func (s *server) handleListCorrespondentFees(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"correspondent_fees": rows})
 }
 
+// handleListFXRateBreakers implements GET /fx-rate-breakers
+// (LG-582): every configured FX rate-move circuit breaker
+// sorted by (from, to), so an operator can audit each pair's
+// deviation budget and anchored mid — and see which breakers
+// are tripped — without process-internal access. The envelope
+// is {"fx_rate_breakers": [...]}; empty is [], never null.
+// Each row carries from_currency, to_currency,
+// max_deviation_bps, the anchor (anchor_num/anchor_den and
+// anchor_version) and tripped/tripped_at (zero time while
+// untripped), plus tripped_rate_num/den and
+// tripped_deviation_bps once a breaker has tripped. ?from_currency= and
+// ?to_currency= narrow to one side of the pair
+// (case-insensitive; stored codes are uppercase ISO 4217),
+// filters intersect, a malformed currency code is a 400, and
+// a valid filter with no match is an empty list, not a 404.
+// Pure read: it never sets, resets or trips a breaker
+// (SetFXRateBreaker/ResetFXRateBreaker stay on the Go API),
+// evaluates no live rate, books nothing, emits no audit
+// event, and changes no state. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-rate-breakers
+//	curl -s 'localhost:8080/fx-rate-breakers?from_currency=USD&to_currency=EUR'
+func (s *server) handleListFXRateBreakers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	from := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("from_currency")))
+	to := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("to_currency")))
+	for _, code := range []string{from, to} {
+		if code == "" {
+			continue
+		}
+		valid := len(code) == 3
+		for i := 0; valid && i < len(code); i++ {
+			valid = code[i] >= 'A' && code[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + code})
+			return
+		}
+	}
+	breakers := s.ledgerFor(r).FXRateBreakers()
+	rows := make([]ledger.FXRateBreaker, 0, len(breakers))
+	for _, b := range breakers {
+		if from != "" && b.FromCurrency != from {
+			continue
+		}
+		if to != "" && b.ToCurrency != to {
+			continue
+		}
+		rows = append(rows, b)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_breakers": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19626,6 +19685,10 @@ func (s *server) handler() http.Handler {
 	// configured flat fee by (from, to), read-only (listing
 	// never estimates or books).
 	mux.HandleFunc("GET /correspondent-fees", s.handleListCorrespondentFees)
+	// LG-582: FX rate-breaker inventory — every configured
+	// pair's deviation budget, anchor and trip state,
+	// read-only (listing never evaluates a live rate).
+	mux.HandleFunc("GET /fx-rate-breakers", s.handleListFXRateBreakers)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
