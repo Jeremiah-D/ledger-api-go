@@ -6620,6 +6620,56 @@ func (s *server) handleListFXRateBreakers(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_breakers": rows})
 }
 
+// handleListSettlementCutoffs implements GET
+// /settlement-cutoffs (LG-583): every configured per-currency
+// settlement cutoff sorted by currency, so an operator can
+// audit each currency's cutoff wall-clock time and timezone —
+// the table behind end-of-day reconciliation and funds-arrival
+// expectations — without process-internal access or querying
+// one currency's next window at a time. The envelope is
+// {"settlement_cutoffs": [...]}; empty is [], never null.
+// Each row carries currency, cutoff ("HH:MM") and timezone
+// (an IANA name; "UTC" when configured without one).
+// ?currency= narrows to one currency (case-insensitive;
+// stored codes are uppercase ISO 4217), a malformed currency
+// code is a 400, and a valid filter with no match is an empty
+// list, not a 404. Pure read: it never sets or clears a
+// cutoff (SetSettlementCutoff/ClearSettlementCutoff stay on
+// the Go API), derives no next window, books nothing, emits
+// no audit event, and changes no state. The API-key scope
+// gate needs read:ledger for every GET, so the bare list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/settlement-cutoffs
+//	curl -s 'localhost:8080/settlement-cutoffs?currency=USD'
+func (s *server) handleListSettlementCutoffs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency != "" {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	cutoffs := s.ledgerFor(r).SettlementCutoffs()
+	rows := make([]ledger.SettlementCutoff, 0, len(cutoffs))
+	for _, c := range cutoffs {
+		if currency != "" && c.Currency != currency {
+			continue
+		}
+		rows = append(rows, c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settlement_cutoffs": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19689,6 +19739,10 @@ func (s *server) handler() http.Handler {
 	// pair's deviation budget, anchor and trip state,
 	// read-only (listing never evaluates a live rate).
 	mux.HandleFunc("GET /fx-rate-breakers", s.handleListFXRateBreakers)
+	// LG-583: settlement-cutoff inventory — every configured
+	// currency's cutoff time and timezone, read-only (listing
+	// never derives a next window).
+	mux.HandleFunc("GET /settlement-cutoffs", s.handleListSettlementCutoffs)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

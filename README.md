@@ -11549,6 +11549,20 @@ stays on the Go API (`SetFXRateBreaker` /
 `ResetFXRateBreaker`) and no live rate is evaluated, so
 listing can never trip a breaker.
 
+`GET /settlement-cutoffs` (LG-583) lists the configured
+per-currency settlement cutoffs themselves, sorted by
+`currency`, in a `{"settlement_cutoffs": [...]}` envelope —
+each row carries the currency's `cutoff` wall-clock time
+(`"HH:MM"`) and its `timezone` (an IANA name; `"UTC"` when
+configured without one), the table behind end-of-day
+reconciliation and funds-arrival expectations.
+`?currency=` narrows to one currency (case-insensitive; a
+malformed code is a `400`), and a no-match filter is an
+empty list, not a `404`. It is a pure read: setting or
+clearing a cutoff stays on the Go API
+(`SetSettlementCutoff` / `ClearSettlementCutoff`) and no
+next window is derived.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
