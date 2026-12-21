@@ -6475,6 +6475,50 @@ func (s *server) handleListDeferredRevenues(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"deferred_revenues": rows})
 }
 
+// handleListCashAccounts implements GET /cash-accounts
+// (LG-580): every cash-class designation sorted by (account,
+// currency), so an operator can audit which accounts feed the
+// cash-flow statement's liquidity classification without
+// process-internal access. The envelope is
+// {"cash_accounts": [...]}; empty is [], never null. A row
+// without a currency field is an every-currency mark; a row
+// with one is scoped to that currency. ?account= narrows to
+// one account exactly. ?currency= answers "which accounts are
+// cash-class in this currency": it matches marks scoped to
+// that currency AND every-currency marks (the IsCashAccount
+// semantics), so an all-currency row appears under any
+// currency filter; filters intersect, and a valid filter with
+// no match is an empty list, not a 404. Pure read: it never
+// marks or unmarks an account (MarkCashAccount and
+// UnmarkCashAccount stay on the Go API), returns no balances,
+// emits no audit event, and changes no state. The API-key
+// scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/cash-accounts
+//	curl -s 'localhost:8080/cash-accounts?account=cash-operating&currency=USD'
+func (s *server) handleListCashAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	currency := strings.TrimSpace(r.URL.Query().Get("currency"))
+	marks := s.ledgerFor(r).CashAccounts()
+	rows := make([]ledger.CashAccountMark, 0, len(marks))
+	for _, m := range marks {
+		if account != "" && string(m.Account) != account {
+			continue
+		}
+		if currency != "" && m.Currency != "" && m.Currency != currency {
+			continue
+		}
+		rows = append(rows, m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cash_accounts": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19533,6 +19577,9 @@ func (s *server) handler() http.Handler {
 	// upfront receipt with its period progress and status,
 	// read-only (listing never recognizes a period).
 	mux.HandleFunc("GET /deferred-revenues", s.handleListDeferredRevenues)
+	// LG-580: cash-class account inventory — every mark with
+	// its currency scope (empty = every currency), read-only.
+	mux.HandleFunc("GET /cash-accounts", s.handleListCashAccounts)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

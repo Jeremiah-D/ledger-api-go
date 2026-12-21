@@ -11507,6 +11507,19 @@ curl -s 'localhost:8080/cash-flow?from=2026-10-01&to=2026-10-31&currency=USD' | 
 curl -s 'localhost:8080/cash-flow?from=2026-10-01&to=2026-10-31&currency=USD&format=csv' -o cash-flow.csv
 ```
 
+`GET /cash-accounts` (LG-580) lists the cash-class designations
+themselves, sorted by `(account, currency)`, in a
+`{"cash_accounts": [...]}` envelope — a row without a `currency`
+field is marked in every currency, a row with one is scoped to
+that currency. `?account=` narrows to one account exactly;
+`?currency=` answers "which accounts are cash-class in this
+currency", matching marks scoped to that currency plus
+every-currency marks (the `IsCashAccount` semantics); filters
+intersect and a no-match filter is an empty list, not a `404`. It
+is a pure read: marking and unmarking stay on the Go API
+(`MarkCashAccount` / `UnmarkCashAccount`) and no balances are
+returned.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
