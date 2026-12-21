@@ -6519,6 +6519,48 @@ func (s *server) handleListCashAccounts(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"cash_accounts": rows})
 }
 
+// handleListCorrespondentFees implements GET
+// /correspondent-fees (LG-581): every configured
+// correspondent-banking corridor fee sorted by (from, to), so
+// an operator can audit the whole corridor cost table that
+// fee estimation prices from, without process-internal
+// access. The envelope is {"correspondent_fees": [...]};
+// empty is [], never null. Each row carries from_currency,
+// to_currency and the flat cents charged in the source
+// currency. ?from_currency= and ?to_currency= narrow to one
+// side of the corridor (case-insensitive; stored codes are
+// uppercase ISO 4217), filters intersect, and a valid filter
+// with no match is an empty list, not a 404. Pure read: it
+// never sets or removes a fee (SetCorrespondentFee stays on
+// the Go API), runs no estimate, books nothing, emits no
+// audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the bare list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/correspondent-fees
+//	curl -s 'localhost:8080/correspondent-fees?from_currency=USD&to_currency=EUR'
+func (s *server) handleListCorrespondentFees(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	from := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("from_currency")))
+	to := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("to_currency")))
+	fees := s.ledgerFor(r).CorrespondentFees()
+	rows := make([]ledger.CorrespondentFee, 0, len(fees))
+	for _, f := range fees {
+		if from != "" && f.FromCurrency != from {
+			continue
+		}
+		if to != "" && f.ToCurrency != to {
+			continue
+		}
+		rows = append(rows, f)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"correspondent_fees": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19580,6 +19622,10 @@ func (s *server) handler() http.Handler {
 	// LG-580: cash-class account inventory — every mark with
 	// its currency scope (empty = every currency), read-only.
 	mux.HandleFunc("GET /cash-accounts", s.handleListCashAccounts)
+	// LG-581: correspondent-fee corridor inventory — every
+	// configured flat fee by (from, to), read-only (listing
+	// never estimates or books).
+	mux.HandleFunc("GET /correspondent-fees", s.handleListCorrespondentFees)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)

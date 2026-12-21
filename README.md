@@ -11520,6 +11520,18 @@ is a pure read: marking and unmarking stay on the Go API
 (`MarkCashAccount` / `UnmarkCashAccount`) and no balances are
 returned.
 
+`GET /correspondent-fees` (LG-581) lists the configured
+correspondent-banking corridor fees themselves, sorted by
+`(from_currency, to_currency)`, in a
+`{"correspondent_fees": [...]}` envelope — each row is the
+flat `cents` charged in the source currency on that corridor.
+`?from_currency=` and `?to_currency=` narrow to one side of
+the corridor (case-insensitive); filters intersect and a
+no-match filter is an empty list, not a `404`. It is a pure
+read: setting or removing a fee stays on the Go API
+(`SetCorrespondentFee`, where zero removes the corridor) and
+no estimate is run.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
