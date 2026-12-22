@@ -11611,6 +11611,26 @@ Go API (`SetLiquidityAlertThreshold` /
 `ClearLiquidityAlertThreshold`), no alert is evaluated,
 and no live net position or breach verdict is returned.
 
+
+`GET /review-delegations` (LG-587) lists every
+non-revoked approver vote delegation, sorted by
+`(scope, review, principal, delegatee)`, in a
+`{"review_delegations": [...]}` envelope — each row
+carrying `scope`, `review_id` (when review-scoped),
+`principal`, `delegatee`, `granted_at` and `expires_at`
+(when set), so who may vote in whose place on the
+review/quorum/chain paths is auditable out of process.
+`?scope=` narrows to one voting path (case-insensitive;
+anything but `review`/`quorum`/`chain` is a `400`) and
+`?principal=` / `?delegatee=` narrow by exact name;
+filters intersect and a no-match filter is an empty list,
+not a `404`. Expiry is lazy: a lapsed delegation stays
+listed until revoked, though it can no longer back a
+vote; revoked delegations never appear. It is a pure
+read: granting or revoking stays on the Go API
+(`DelegateVote` / `RevokeDelegation`) and no vote is
+cast.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

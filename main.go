@@ -6839,6 +6839,60 @@ func (s *server) handleListLiquidityAlertThresholds(w http.ResponseWriter, r *ht
 	writeJSON(w, http.StatusOK, map[string]any{"liquidity_alert_thresholds": rows})
 }
 
+// handleListReviewDelegations implements GET
+// /review-delegations (LG-587): every non-revoked approver
+// vote delegation sorted by (scope, review, principal,
+// delegatee), so an operator can audit who may cast votes in
+// whose place on the review/quorum/chain paths without
+// process-internal access. The envelope is
+// {"review_delegations": [...]}; empty is [], never null.
+// ?scope= narrows to one voting path (review, quorum or
+// chain; case-insensitive, anything else is a 400),
+// ?principal= and ?delegatee= narrow by exact name after
+// trimming; filters intersect and a valid filter with no
+// match is an empty list, not a 404. Expiry is lazy by
+// predicate in the accessor: a lapsed delegation is still
+// listed until revoked (it just can no longer back a vote),
+// and revoked delegations never appear. Pure read: it never
+// grants or revokes a delegation (DelegateVote /
+// RevokeDelegation stay on the Go API), casts no vote,
+// books nothing, emits no audit event, and changes no
+// state. The API-key scope gate needs read:ledger for every
+// GET, so the bare list is covered exactly like the other
+// operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/review-delegations
+//	curl -s 'localhost:8080/review-delegations?scope=quorum&principal=alice'
+func (s *server) handleListReviewDelegations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	if scope != "" && scope != ledger.DelegationScopeReview &&
+		scope != ledger.DelegationScopeQuorum && scope != ledger.DelegationScopeChain {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid delegation scope: " + scope})
+		return
+	}
+	principal := strings.TrimSpace(r.URL.Query().Get("principal"))
+	delegatee := strings.TrimSpace(r.URL.Query().Get("delegatee"))
+	delegations := s.ledgerFor(r).ReviewDelegations()
+	rows := make([]ledger.ReviewDelegation, 0, len(delegations))
+	for _, d := range delegations {
+		if scope != "" && d.Scope != scope {
+			continue
+		}
+		if principal != "" && d.Principal != principal {
+			continue
+		}
+		if delegatee != "" && d.Delegatee != delegatee {
+			continue
+		}
+		rows = append(rows, d)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"review_delegations": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19924,6 +19978,10 @@ func (s *server) handler() http.Handler {
 	// configured low-liquidity floor, read-only (listing
 	// never sets a threshold or evaluates an alert).
 	mux.HandleFunc("GET /liquidity-alert-thresholds", s.handleListLiquidityAlertThresholds)
+	// LG-587: review vote-delegation inventory — every
+	// non-revoked delegation, read-only (listing never
+	// grants, revokes or casts a delegated vote).
+	mux.HandleFunc("GET /review-delegations", s.handleListReviewDelegations)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
