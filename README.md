@@ -11576,6 +11576,26 @@ list, not an error. `?key_id=` narrows to one signing key
 list, not a `404`). It is a pure read: anchoring stays on
 `POST /entries/anchor` and no signature is verified.
 
+`GET /fx-rate-overrides` (LG-585) lists every manual FX
+rate override ever proposed, sorted by
+`(from_currency, to_currency)`, in a
+`{"fx_rate_overrides": [...]}` envelope — pending, active,
+rejected and expired alike, each row carrying the proposed
+price (`num`/`den`), the market snapshot it deviated from
+(`market_num`/`market_den`), `reason`, `proposer`,
+`approver`, `status`, `ttl` and its active window
+(`expires_at`/`approved_at`, zero time while pending), so the
+maker-checker override book is auditable out of process.
+`?from_currency=` and `?to_currency=` narrow to one side of
+the pair and `?status=` to one lifecycle state
+(`pending`/`active`/`rejected`/`expired`), all
+case-insensitive; filters intersect, a malformed currency
+code or unknown status is a `400`, and a no-match filter is
+an empty list, not a `404`. It is a pure read: proposing,
+approving or rejecting an override stays on the Go API
+(`SetRateOverride` / `ApproveRateOverride` /
+`RejectRateOverride`) and no expiry sweep is run.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

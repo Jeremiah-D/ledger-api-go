@@ -6713,6 +6713,76 @@ func (s *server) handleListAnchorCheckpoints(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"anchor_checkpoints": rows})
 }
 
+// handleListFXRateOverrides implements GET
+// /fx-rate-overrides (LG-585): every manual FX rate override
+// ever proposed sorted by (from, to) — pending, active,
+// rejected and expired alike — so an operator can audit the
+// maker-checker override book (proposed price vs the market
+// snapshot it deviated from, proposer/approver, reason, TTL
+// and active window) without process-internal access. The
+// envelope is {"fx_rate_overrides": [...]}; empty is [],
+// never null. ?from_currency= and ?to_currency= narrow to
+// one side of the pair (case-insensitive; stored codes are
+// uppercase ISO 4217) and ?status= narrows to one lifecycle
+// state (pending/active/rejected/expired, case-insensitive);
+// filters intersect, a malformed currency code or unknown
+// status is a 400, and a valid filter with no match is an
+// empty list, not a 404. Pure read: it never proposes,
+// approves or rejects an override (SetRateOverride /
+// ApproveRateOverride / RejectRateOverride stay on the Go
+// API), runs no expiry sweep (ExpireRateOverrides stays an
+// operator timer), books nothing, emits no audit event, and
+// changes no state. The API-key scope gate needs read:ledger
+// for every GET, so the bare list is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-rate-overrides
+//	curl -s 'localhost:8080/fx-rate-overrides?from_currency=USD&status=active'
+func (s *server) handleListFXRateOverrides(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	from := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("from_currency")))
+	to := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("to_currency")))
+	for _, code := range []string{from, to} {
+		if code == "" {
+			continue
+		}
+		valid := len(code) == 3
+		for i := 0; valid && i < len(code); i++ {
+			valid = code[i] >= 'A' && code[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + code})
+			return
+		}
+	}
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	switch status {
+	case "", ledger.RateOverrideStatusPending, ledger.RateOverrideStatusActive,
+		ledger.RateOverrideStatusRejected, ledger.RateOverrideStatusExpired:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid status: " + status})
+		return
+	}
+	overrides := s.ledgerFor(r).RateOverrides()
+	rows := make([]ledger.RateOverride, 0, len(overrides))
+	for _, o := range overrides {
+		if from != "" && o.FromCurrency != from {
+			continue
+		}
+		if to != "" && o.ToCurrency != to {
+			continue
+		}
+		if status != "" && o.Status != status {
+			continue
+		}
+		rows = append(rows, o)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_overrides": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19790,6 +19860,10 @@ func (s *server) handler() http.Handler {
 	// checkpoint oldest first with its signing key, read-only
 	// (listing never anchors or verifies).
 	mux.HandleFunc("GET /anchor-checkpoints", s.handleListAnchorCheckpoints)
+	// LG-585: FX rate-override inventory — every proposed
+	// manual override with its maker-checker state,
+	// read-only (listing never approves or sweeps expiry).
+	mux.HandleFunc("GET /fx-rate-overrides", s.handleListFXRateOverrides)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
