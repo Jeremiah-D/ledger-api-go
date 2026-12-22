@@ -11676,6 +11676,25 @@ the Go API (`SetPostingRules`), no rule is evaluated, no
 derived entry is booked, and no trigger history or
 per-rule stats are returned.
 
+
+`GET /timestamp-anchors` (LG-591) lists the loaded TSA
+timestamp anchors oldest first, in a
+`{"timestamp_anchors": [...]}` envelope — each row
+carrying `seq`, `head_hash`, `anchored_at`, `tsa_url`,
+`gen_time` and `serial`, so an external auditor can check
+sequence continuity and issuing authorities across the
+whole anchoring history instead of only the latest anchor
+in `GET /entries/verify`. The `token` field is omitted
+(the base64 DER stays in `tsa_anchors.jsonl` for offline
+verification). `?tsa_url=` narrows to one issuing
+authority (exact match) and `?min_seq=` narrows to anchors
+at or after that chain length (a non-numeric or negative
+value is a `400`); filters intersect and a no-match filter
+is an empty list. With no anchors loaded the list is empty
+(`[]`, never `null`), not a `404`. It is a pure read: no
+new anchoring is triggered, no token is verified, and no
+TSA endpoint or trust certificate is configured over HTTP.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

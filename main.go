@@ -7018,6 +7018,72 @@ func (s *server) handleListPostingRules(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"posting_rules": rows})
 }
 
+// handleListTimestampAnchors implements GET
+// /timestamp-anchors (LG-591): the loaded TSA timestamp
+// anchors, oldest first (the accessor's order, deliberately
+// not re-sorted — sequence continuity is the audit point),
+// so an external auditor can check the full anchoring
+// history instead of only the latest anchor embedded in
+// GET /entries/verify. The envelope is
+// {"timestamp_anchors": [...]}; each row carries seq,
+// head_hash, anchored_at, tsa_url, gen_time and serial;
+// empty is [], never null. The token field is deliberately
+// omitted: the base64 DER is large and stays in
+// tsa_anchors.jsonl for offline verification.
+// ?tsa_url= narrows to one issuing authority (exact match)
+// and ?min_seq= narrows to anchors at or after that chain
+// length (a non-numeric or negative value is a 400);
+// filters intersect and a valid filter with no match is an
+// empty list, not a 404. Pure read: it triggers no new
+// anchoring, performs no token verification, configures no
+// TSA endpoint or trust certificate, emits no audit event,
+// and changes no state. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/timestamp-anchors
+//	curl -s 'localhost:8080/timestamp-anchors?tsa_url=https://tsa.example/tsa&min_seq=100'
+func (s *server) handleListTimestampAnchors(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var minSeq uint64
+	if raw := strings.TrimSpace(r.URL.Query().Get("min_seq")); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid min_seq: " + raw})
+			return
+		}
+		minSeq = n
+	}
+	tsaURL := strings.TrimSpace(r.URL.Query().Get("tsa_url"))
+	type anchorRow struct {
+		Seq        uint64    `json:"seq"`
+		HeadHash   string    `json:"head_hash"`
+		AnchoredAt time.Time `json:"anchored_at"`
+		TSAURL     string    `json:"tsa_url"`
+		GenTime    time.Time `json:"gen_time"`
+		Serial     string    `json:"serial"`
+	}
+	anchors := s.ledgerFor(r).TimestampAnchors()
+	rows := make([]anchorRow, 0, len(anchors))
+	for _, a := range anchors {
+		if tsaURL != "" && a.TSAURL != tsaURL {
+			continue
+		}
+		if a.Seq < minSeq {
+			continue
+		}
+		rows = append(rows, anchorRow{
+			Seq: a.Seq, HeadHash: a.HeadHash, AnchoredAt: a.AnchoredAt,
+			TSAURL: a.TSAURL, GenTime: a.GenTime, Serial: a.Serial,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"timestamp_anchors": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -20120,6 +20186,10 @@ func (s *server) handler() http.Handler {
 	// read-only (listing never replaces the rule set or
 	// evaluates a rule).
 	mux.HandleFunc("GET /posting-rules", s.handleListPostingRules)
+	// LG-591: TSA timestamp-anchor inventory — loaded
+	// anchors oldest first, read-only (listing never
+	// anchors, verifies tokens or configures a TSA).
+	mux.HandleFunc("GET /timestamp-anchors", s.handleListTimestampAnchors)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
