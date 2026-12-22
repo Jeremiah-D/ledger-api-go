@@ -11643,6 +11643,19 @@ setting or clearing the ladder stays on the Go API
 (`SetInterestTiers`), no tiered accrual is triggered, and
 no per-account accrued-interest estimate is returned.
 
+`GET /rebate-tiers` (LG-589) lists the installed
+maker-rebate ladder in ascending `min_volume_cents` order
+(first band at zero), in a `{"rebate_tiers": [...]}`
+envelope — each row carrying `min_volume_cents` and
+`rebate_bps`, so a maker can check which band a monthly
+volume lands in against the whole table instead of only a
+per-account quote. With no ladder configured the list is
+empty (`[]`, never `null`), not a `404`. It is a pure
+read: setting or clearing the ladder stays on the Go API
+(`SetRebateTiers`), no quote or settlement is triggered,
+and no per-maker volume, wash-trade or settled-month data
+is returned.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

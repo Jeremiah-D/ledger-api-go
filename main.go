@@ -6922,6 +6922,37 @@ func (s *server) handleListInterestTiers(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"interest_tiers": rows})
 }
 
+// handleListRebateTiers implements GET /rebate-tiers
+// (LG-589): the installed maker-rebate ladder in ascending
+// min_volume_cents order (the accessor's installation
+// order, first band at zero), so a maker or operator can
+// audit the whole pricing table out of process instead of
+// inferring a band from a per-account RebateQuoteFor quote.
+// The envelope is {"rebate_tiers": [...]}; each row carries
+// min_volume_cents and rebate_bps. When no ladder is
+// configured the accessor returns nil and the list is [],
+// never null. Pure read: it never sets or clears the ladder
+// (SetRebateTiers stays on the Go API), triggers no
+// RebateQuoteFor pricing or SettleMakerRebates settlement,
+// returns no per-maker monthly volume, wash-trade counter
+// or settled-month data, books nothing, emits no audit
+// event, and changes no state. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/rebate-tiers
+func (s *server) handleListRebateTiers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	tiers := s.ledgerFor(r).RebateTiers()
+	rows := make([]ledger.RebateTier, 0, len(tiers))
+	rows = append(rows, tiers...)
+	writeJSON(w, http.StatusOK, map[string]any{"rebate_tiers": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -20015,6 +20046,10 @@ func (s *server) handler() http.Handler {
 	// tiered deposit-rate ladder, read-only (listing never
 	// sets the ladder or accrues interest).
 	mux.HandleFunc("GET /interest-tiers", s.handleListInterestTiers)
+	// LG-589: rebate-tier inventory — the installed
+	// maker-rebate ladder, read-only (listing never sets
+	// the ladder, quotes or settles rebates).
+	mux.HandleFunc("GET /rebate-tiers", s.handleListRebateTiers)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
