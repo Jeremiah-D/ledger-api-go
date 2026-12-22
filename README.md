@@ -11596,6 +11596,21 @@ approving or rejecting an override stays on the Go API
 (`SetRateOverride` / `ApproveRateOverride` /
 `RejectRateOverride`) and no expiry sweep is run.
 
+`GET /liquidity-alert-thresholds` (LG-586) lists every
+configured low-liquidity alert floor, sorted by
+`(account, currency)`, in a
+`{"liquidity_alert_thresholds": [...]}` envelope — each
+row carrying `account`, `currency` and `threshold_cents`,
+so the intraday-liquidity alert configuration is auditable
+out of process. `?account=` narrows to one account and
+`?currency=` to one currency (case-insensitive); filters
+intersect, a malformed currency code is a `400`, and a
+no-match filter is an empty list, not a `404`. It is a
+pure read: setting or clearing a threshold stays on the
+Go API (`SetLiquidityAlertThreshold` /
+`ClearLiquidityAlertThreshold`), no alert is evaluated,
+and no live net position or breach verdict is returned.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

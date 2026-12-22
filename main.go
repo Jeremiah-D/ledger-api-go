@@ -6783,6 +6783,62 @@ func (s *server) handleListFXRateOverrides(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_overrides": rows})
 }
 
+// handleListLiquidityAlertThresholds implements GET
+// /liquidity-alert-thresholds (LG-586): every configured
+// low-liquidity alert floor sorted by (account, currency),
+// so an operator can audit the intraday-liquidity alert
+// configuration (which account/currency pairs have a floor
+// and at what threshold_cents) without process-internal
+// access. The envelope is {"liquidity_alert_thresholds":
+// [...]}; empty is [], never null. ?account= narrows to
+// one account (exact match after trimming) and ?currency=
+// narrows to one currency (case-insensitive; stored codes
+// are uppercase ISO 4217); filters intersect, a malformed
+// currency code is a 400, and a valid filter with no match
+// is an empty list, not a 404. Pure read: it never sets or
+// clears a threshold (SetLiquidityAlertThreshold /
+// ClearLiquidityAlertThreshold stay on the Go API),
+// evaluates no alert (EvaluateLiquidityAlerts stays an
+// operator timer), returns no live net position or breach
+// verdict, books nothing, emits no audit event, and
+// changes no state. The API-key scope gate needs
+// read:ledger for every GET, so the bare list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/liquidity-alert-thresholds
+//	curl -s 'localhost:8080/liquidity-alert-thresholds?account=cust&currency=USD'
+func (s *server) handleListLiquidityAlertThresholds(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency != "" {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	thresholds := s.ledgerFor(r).ListLiquidityAlertThresholds()
+	rows := make([]ledger.LiquidityAlertThreshold, 0, len(thresholds))
+	for _, th := range thresholds {
+		if account != "" && string(th.Account) != account {
+			continue
+		}
+		if currency != "" && th.Currency != currency {
+			continue
+		}
+		rows = append(rows, th)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"liquidity_alert_thresholds": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19864,6 +19920,10 @@ func (s *server) handler() http.Handler {
 	// manual override with its maker-checker state,
 	// read-only (listing never approves or sweeps expiry).
 	mux.HandleFunc("GET /fx-rate-overrides", s.handleListFXRateOverrides)
+	// LG-586: liquidity alert-threshold inventory — every
+	// configured low-liquidity floor, read-only (listing
+	// never sets a threshold or evaluates an alert).
+	mux.HandleFunc("GET /liquidity-alert-thresholds", s.handleListLiquidityAlertThresholds)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
