@@ -11656,6 +11656,26 @@ read: setting or clearing the ladder stays on the Go API
 and no per-maker volume, wash-trade or settled-month data
 is returned.
 
+`GET /posting-rules` (LG-590) lists the installed
+automatic posting rules in registration order (evaluation
+order, deliberately not re-sorted), in a
+`{"posting_rules": [...]}` envelope — each row carrying
+`name`, `event_kind`, `legs`, and `min_amount_cents` /
+`currency` / `account_prefix` when set, so which derived
+legs a transfer, capture or sweep event may book is
+auditable out of process. `?event_kind=` narrows to one
+event kind (`transfer`/`capture`/`sweep`, case-insensitive;
+anything else is a `400`) and `?currency=` narrows by
+currency (case-insensitive; a malformed code is a `400`);
+filters intersect, a no-match filter is an empty list, and
+a rule with no currency set matches any currency filter,
+since it fires on events in every currency. With no rules
+installed the list is empty (`[]`, never `null`), not a
+`404`. It is a pure read: replacing the rule set stays on
+the Go API (`SetPostingRules`), no rule is evaluated, no
+derived entry is booked, and no trigger history or
+per-rule stats are returned.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

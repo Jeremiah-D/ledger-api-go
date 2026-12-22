@@ -6953,6 +6953,71 @@ func (s *server) handleListRebateTiers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rebate_tiers": rows})
 }
 
+// handleListPostingRules implements GET /posting-rules
+// (LG-590): the installed automatic posting rules in
+// registration order (the accessor's order, deliberately not
+// re-sorted — registration order is evaluation order), so an
+// operator can audit which derived legs a transfer, capture
+// or sweep event may book out of process. The envelope is
+// {"posting_rules": [...]}; each row carries name,
+// event_kind, legs, and min_amount_cents / currency /
+// account_prefix when set; empty is [], never null.
+// ?event_kind= narrows to one event kind (transfer, capture
+// or sweep; case-insensitive, anything else is a 400) and
+// ?currency= narrows by currency (case-insensitive, a
+// malformed code is a 400); filters intersect and a valid
+// filter with no match is an empty list, not a 404. A rule
+// with no currency set matches any currency filter, mirroring
+// the match predicate: an unset currency fires on events in
+// every currency, so it belongs in every currency view. Pure
+// read: it never replaces the rule set (SetPostingRules
+// stays on the Go API), evaluates no rule, books no derived
+// entry, returns no trigger history or per-rule stats, emits
+// no audit event, and changes no state. The API-key scope
+// gate needs read:ledger for every GET, so the bare list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/posting-rules
+//	curl -s 'localhost:8080/posting-rules?event_kind=transfer&currency=USD'
+func (s *server) handleListPostingRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	eventKind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("event_kind")))
+	if eventKind != "" && eventKind != ledger.PostingEventTransfer &&
+		eventKind != ledger.PostingEventCapture && eventKind != ledger.PostingEventSweep {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid posting rule event kind: " + eventKind})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency != "" {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	rules := s.ledgerFor(r).PostingRules()
+	rows := make([]ledger.PostingRule, 0, len(rules))
+	for _, rule := range rules {
+		if eventKind != "" && rule.EventKind != eventKind {
+			continue
+		}
+		// An empty rule currency matches any currency filter:
+		// the rule fires on events in every currency.
+		if currency != "" && rule.Currency != "" && rule.Currency != currency {
+			continue
+		}
+		rows = append(rows, rule)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"posting_rules": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -20050,6 +20115,11 @@ func (s *server) handler() http.Handler {
 	// maker-rebate ladder, read-only (listing never sets
 	// the ladder, quotes or settles rebates).
 	mux.HandleFunc("GET /rebate-tiers", s.handleListRebateTiers)
+	// LG-590: posting-rule inventory — the installed
+	// automatic posting rules in registration order,
+	// read-only (listing never replaces the rule set or
+	// evaluates a rule).
+	mux.HandleFunc("GET /posting-rules", s.handleListPostingRules)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
