@@ -11631,6 +11631,18 @@ read: granting or revoking stays on the Go API
 (`DelegateVote` / `RevokeDelegation`) and no vote is
 cast.
 
+`GET /interest-tiers` (LG-588) lists the installed
+tiered deposit-rate ladder in ascending `min_cents` order
+(first band at zero), in a `{"interest_tiers": [...]}`
+envelope — each row carrying `min_cents` and `rate_bps`,
+so the deposit pricing bands are auditable out of process
+instead of being inferred from `interest_tiers_set` audit
+events. With no ladder configured the list is empty
+(`[]`, never `null`), not a `404`. It is a pure read:
+setting or clearing the ladder stays on the Go API
+(`SetInterestTiers`), no tiered accrual is triggered, and
+no per-account accrued-interest estimate is returned.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

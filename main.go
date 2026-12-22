@@ -6893,6 +6893,35 @@ func (s *server) handleListReviewDelegations(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"review_delegations": rows})
 }
 
+// handleListInterestTiers implements GET /interest-tiers
+// (LG-588): the installed tiered deposit-rate ladder in
+// ascending min_cents order (the accessor's installation
+// order, first band at zero), so an operator can audit the
+// deposit pricing bands out of process instead of inferring
+// them from interest_tiers_set audit events. The envelope
+// is {"interest_tiers": [...]}; each row carries min_cents
+// and rate_bps. When no ladder is configured the accessor
+// returns nil and the list is [], never null. Pure read: it
+// never sets or clears the ladder (SetInterestTiers stays
+// on the Go API), triggers no AccrueInterestTiered booking,
+// returns no per-account accrued-interest estimate, books
+// nothing, emits no audit event, and changes no state. The
+// API-key scope gate needs read:ledger for every GET, so
+// the bare list is covered exactly like the other operator
+// reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/interest-tiers
+func (s *server) handleListInterestTiers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	tiers := s.ledgerFor(r).InterestTiers()
+	rows := make([]ledger.InterestTier, 0, len(tiers))
+	rows = append(rows, tiers...)
+	writeJSON(w, http.StatusOK, map[string]any{"interest_tiers": rows})
+}
+
 // handleAccrueCreditInterest implements POST
 // /credit-lines/accrue-interest: books one day's interest on a credit
 // line's utilization (see ledger.AccrueCreditInterest). The body carries
@@ -19982,6 +20011,10 @@ func (s *server) handler() http.Handler {
 	// non-revoked delegation, read-only (listing never
 	// grants, revokes or casts a delegated vote).
 	mux.HandleFunc("GET /review-delegations", s.handleListReviewDelegations)
+	// LG-588: interest-tier inventory — the installed
+	// tiered deposit-rate ladder, read-only (listing never
+	// sets the ladder or accrues interest).
+	mux.HandleFunc("GET /interest-tiers", s.handleListInterestTiers)
 	mux.HandleFunc("POST /credit-lines/accrue-interest", s.handleAccrueCreditInterest)
 	mux.HandleFunc("POST /ecl/exposures", s.handleRegisterECLExposure)
 	mux.HandleFunc("POST /ecl/exposures/dpd", s.handleSetECLDaysPastDue)
