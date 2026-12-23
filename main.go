@@ -18535,6 +18535,35 @@ func (s *server) handleReopenPeriod(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"period": id, "closed": false})
 }
 
+// handleListClosedPeriods implements GET /closed-periods
+// (LG-592): the currently locked accounting periods
+// ("YYYY-MM"), sorted ascending (the accessor's order), in
+// a {"closed_periods": [...]} envelope, so an operator can
+// verify out of process exactly which months are locked
+// after a close instead of probing postings one by one or
+// reading the auto-close plan list. With nothing locked the
+// list is empty ([], never null), not a 404. Pure read: it
+// closes and reopens nothing, triggers no auto-close plan,
+// returns no per-period entry statistics, emits no audit
+// event, and changes no state. Closing and reopening stay
+// on POST /periods/{id}/close and /reopen. The API-key
+// scope gate needs read:ledger for every GET, so the bare
+// list is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/closed-periods
+func (s *server) handleListClosedPeriods(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	periods := s.ledgerFor(r).ClosedPeriods()
+	if periods == nil {
+		periods = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"closed_periods": periods})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20241,6 +20270,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /periods/{id}/auto-close/cancel", s.handleCancelPeriodAutoClose)
 	mux.HandleFunc("GET /periods/{id}/auto-close", s.handleGetPeriodAutoClose)
 	mux.HandleFunc("GET /periods/auto-close", s.handleListPeriodAutoCloses)
+	mux.HandleFunc("GET /closed-periods", s.handleListClosedPeriods)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)

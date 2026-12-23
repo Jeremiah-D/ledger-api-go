@@ -11695,6 +11695,18 @@ is an empty list. With no anchors loaded the list is empty
 new anchoring is triggered, no token is verified, and no
 TSA endpoint or trust certificate is configured over HTTP.
 
+`GET /closed-periods` (LG-592) lists the currently locked
+accounting periods (`YYYY-MM`) sorted ascending, in a
+`{"closed_periods": [...]}` envelope, so an operator can
+verify out of process exactly which months are locked
+after a close instead of probing postings one by one or
+reading the auto-close plan list. With nothing locked the
+list is empty (`[]`, never `null`), not a `404`. It is a
+pure read: it closes and reopens nothing, triggers no
+auto-close plan, and returns no per-period entry
+statistics; closing and reopening stay on
+`POST /periods/{id}/close` and `/reopen`.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
