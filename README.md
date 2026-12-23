@@ -11752,6 +11752,24 @@ approves, rejects, and reimburses nothing, and returns no
 employee identity beyond the movement rows' own `actor`
 field; submitting and deciding stay on the Go API.
 
+`GET /loyalty-movements?account=&program=` (LG-596) lists
+one (account, program) pair's points movement log (issue,
+redeem, and expire rows with
+`kind`/`account`/`program`/`points`/`cash_cents`/
+`cash_account`/`at`) in append order, in a
+`{"loyalty_movements": [...]}` envelope, so support can
+verify how a single account's points balance changed and
+what expired into breakage out of process instead of
+reconstructing it from the audit log. Both `account` and
+`program` are required: a missing or blank value for either
+is a `400`, never an unfiltered dump of every account's
+movements; an unknown (account, program) pair is an empty
+list (`[]`, never `null`), not a `404`. It is a pure read:
+it registers no program, issues and redeems no points,
+triggers no expiry sweep, and returns no cardholder
+identity beyond the movement rows' own fields; issuing,
+redeeming, and expiring stay on the Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

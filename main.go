@@ -18674,6 +18674,50 @@ func (s *server) handleListExpenseMovements(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"expense_movements": movements})
 }
 
+// handleListLoyaltyMovements implements
+// GET /loyalty-movements?account=&program= (LG-596): one
+// (account, program) pair's points movement log (issue,
+// redeem, and expire rows with kind/account/program/points/
+// cash_cents/cash_account/at) in append order, in a
+// {"loyalty_movements": [...]} envelope, so support can
+// verify how a single account's points balance changed and
+// what expired into breakage out of process instead of
+// reconstructing it from the audit log. Both account and
+// program are required: a missing or blank value for either
+// is a 400, never an unfiltered dump of every account's
+// movements. An unknown (account, program) pair is an empty
+// list ([], never null), not a 404, matching the accessor.
+// Pure read: it registers no program, issues and redeems no
+// points, triggers no expiry sweep, returns no cardholder
+// identity beyond the movement rows' own fields, emits no
+// audit event, and changes no state; issuing, redeeming, and
+// expiring stay on the Go API. The API-key scope gate needs
+// read:ledger for every GET, so the list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/loyalty-movements?account=acct-1&program=gold'
+func (s *server) handleListLoyaltyMovements(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	if account == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account required"})
+		return
+	}
+	program := strings.TrimSpace(r.URL.Query().Get("program"))
+	if program == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "program required"})
+		return
+	}
+	movements := s.ledgerFor(r).LoyaltyMovements(ledger.AccountID(account), program)
+	if movements == nil {
+		movements = []ledger.LoyaltyMovement{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"loyalty_movements": movements})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20384,6 +20428,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /gift-card-movements", s.handleListGiftCardMovements)
 	mux.HandleFunc("GET /deferred-revenue-movements", s.handleListDeferredRevenueMovements)
 	mux.HandleFunc("GET /expense-movements", s.handleListExpenseMovements)
+	mux.HandleFunc("GET /loyalty-movements", s.handleListLoyaltyMovements)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)
