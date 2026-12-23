@@ -11707,6 +11707,20 @@ auto-close plan, and returns no per-period entry
 statistics; closing and reopening stay on
 `POST /periods/{id}/close` and `/reopen`.
 
+`GET /gift-card-movements?card_no=` (LG-593) lists one
+card's movement log (issue, redeem, and breakage rows with
+`kind`/`card_no`/`amount_cents`/`balance_cents`/`at`) in
+append order, in a `{"gift_card_movements": [...]}` envelope,
+so support can verify a single card's balance history out of
+process instead of trusting the current balance alone.
+`card_no` is required: a missing or blank value is a `400`,
+never an unfiltered dump of every card's movements; an
+unknown card number is an empty list (`[]`, never `null`),
+not a `404`. It is a pure read: it issues and redeems
+nothing, triggers no breakage sweep, and returns no
+cardholder identity; issuing and redeeming stay on the
+Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

@@ -18564,6 +18564,42 @@ func (s *server) handleListClosedPeriods(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"closed_periods": periods})
 }
 
+// handleListGiftCardMovements implements
+// GET /gift-card-movements?card_no= (LG-593): one card's
+// movement log (issue, redeem, and breakage rows with
+// kind/card_no/amount_cents/balance_cents/at) in append
+// order, in a {"gift_card_movements": [...]} envelope, so
+// support can verify a single card's balance history out of
+// process instead of trusting the current balance alone.
+// card_no is required: a missing or blank value is a 400,
+// never an unfiltered dump of every card's movements. An
+// unknown card number is an empty list ([], never null),
+// not a 404, matching the accessor. Pure read: it issues
+// and redeems nothing, triggers no breakage sweep, returns
+// no cardholder identity, emits no audit event, and changes
+// no state; issuing and redeeming stay on the Go API. The
+// API-key scope gate needs read:ledger for every GET, so
+// the list is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/gift-card-movements?card_no=GC-1'
+func (s *server) handleListGiftCardMovements(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	cardNo := strings.TrimSpace(r.URL.Query().Get("card_no"))
+	if cardNo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "card_no required"})
+		return
+	}
+	movements := s.ledgerFor(r).GiftCardMovements(cardNo)
+	if movements == nil {
+		movements = []ledger.GiftCardMovement{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"gift_card_movements": movements})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20271,6 +20307,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /periods/{id}/auto-close", s.handleGetPeriodAutoClose)
 	mux.HandleFunc("GET /periods/auto-close", s.handleListPeriodAutoCloses)
 	mux.HandleFunc("GET /closed-periods", s.handleListClosedPeriods)
+	mux.HandleFunc("GET /gift-card-movements", s.handleListGiftCardMovements)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)
