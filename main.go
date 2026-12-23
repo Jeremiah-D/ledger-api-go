@@ -18637,6 +18637,43 @@ func (s *server) handleListDeferredRevenueMovements(w http.ResponseWriter, r *ht
 	writeJSON(w, http.StatusOK, map[string]any{"deferred_revenue_movements": movements})
 }
 
+// handleListExpenseMovements implements
+// GET /expense-movements?expense_id= (LG-595): one claim's
+// movement log (submit, approve, reject, and reimburse rows
+// with kind/expense_id/amount_cents/status/actor/at) in append
+// order, in a {"expense_movements": [...]} envelope, so
+// finance can verify who approved a single reimbursement and
+// when it was paid out of process instead of reconstructing it
+// from the audit log. expense_id is required: a missing or
+// blank value is a 400, never an unfiltered dump of every
+// claim's movements. An unknown claim is an empty list ([],
+// never null), not a 404, matching the accessor. Pure read: it
+// submits, approves, rejects, and reimburses nothing, returns
+// no employee identity beyond the movement rows' own actor
+// field, emits no audit event, and changes no state;
+// submitting and deciding stay on the Go API. The API-key
+// scope gate needs read:ledger for every GET, so the list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/expense-movements?expense_id=EXP-001'
+func (s *server) handleListExpenseMovements(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	expenseID := strings.TrimSpace(r.URL.Query().Get("expense_id"))
+	if expenseID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expense_id required"})
+		return
+	}
+	movements := s.ledgerFor(r).ExpenseMovements(expenseID)
+	if movements == nil {
+		movements = []ledger.ExpenseMovement{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"expense_movements": movements})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20346,6 +20383,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /closed-periods", s.handleListClosedPeriods)
 	mux.HandleFunc("GET /gift-card-movements", s.handleListGiftCardMovements)
 	mux.HandleFunc("GET /deferred-revenue-movements", s.handleListDeferredRevenueMovements)
+	mux.HandleFunc("GET /expense-movements", s.handleListExpenseMovements)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)

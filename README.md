@@ -11737,6 +11737,21 @@ receives, recognizes, and terminates nothing, and returns no
 customer identity beyond the movement rows' own fields;
 receiving and recognizing stay on the Go API.
 
+`GET /expense-movements?expense_id=` (LG-595) lists one
+claim's movement log (submit, approve, reject, and reimburse
+rows with `kind`/`expense_id`/`amount_cents`/`status`/
+`actor`/`at`) in append order, in a
+`{"expense_movements": [...]}` envelope, so finance can
+verify who approved a single reimbursement and when it was
+paid out of process instead of reconstructing it from the
+audit log. `expense_id` is required: a missing or blank
+value is a `400`, never an unfiltered dump of every claim's
+movements; an unknown claim is an empty list (`[]`, never
+`null`), not a `404`. It is a pure read: it submits,
+approves, rejects, and reimburses nothing, and returns no
+employee identity beyond the movement rows' own `actor`
+field; submitting and deciding stay on the Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
