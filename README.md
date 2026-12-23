@@ -11721,6 +11721,22 @@ nothing, triggers no breakage sweep, and returns no
 cardholder identity; issuing and redeeming stay on the
 Go API.
 
+`GET /deferred-revenue-movements?contract_id=` (LG-594)
+lists one contract's movement log (receive, recognize, and
+terminate rows with
+`kind`/`contract_id`/`amount_cents`/`status`/`actor`/`at`)
+in append order, in a
+`{"deferred_revenue_movements": [...]}` envelope, so finance
+can verify how a single contract's `recognized_cents`
+accumulated out of process instead of reconstructing it from
+the audit log. `contract_id` is required: a missing or blank
+value is a `400`, never an unfiltered dump of every
+contract's movements; an unknown contract is an empty list
+(`[]`, never `null`), not a `404`. It is a pure read: it
+receives, recognizes, and terminates nothing, and returns no
+customer identity beyond the movement rows' own fields;
+receiving and recognizing stay on the Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
