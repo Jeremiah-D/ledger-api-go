@@ -18718,6 +18718,43 @@ func (s *server) handleListLoyaltyMovements(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"loyalty_movements": movements})
 }
 
+// handleListPayoutChargeRequests implements
+// GET /payout-charge-requests?payout_id= (LG-597): one
+// payout's recorded MT191 charge requests (msg_id/payout_id/
+// currency/amount_cents/details/status/actor/applied_at) in
+// apply order, in a {"payout_charge_requests": [...]}
+// envelope, so the operator can see the pending decision
+// queue for a payout out of process instead of only learning
+// of a request when it was applied. payout_id is required: a
+// missing or blank value is a 400, never an unfiltered dump
+// of every payout's requests. An unknown payout (or one with
+// no requests recorded) is an empty list ([], never null),
+// not a 404, matching the accessor. Pure read: it decides
+// nothing, debits no charge, posts no entry, emits no audit
+// event, and changes no state; applying a request stays on
+// POST /exports/mt191/apply and any approval or refusal is a
+// separate operator action. The API-key scope gate needs
+// read:ledger for every GET, so the list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/payout-charge-requests?payout_id=po-1'
+func (s *server) handleListPayoutChargeRequests(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	payoutID := strings.TrimSpace(r.URL.Query().Get("payout_id"))
+	if payoutID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payout_id required"})
+		return
+	}
+	requests, _ := s.ledgerFor(r).GetPayoutChargeRequests(payoutID)
+	if requests == nil {
+		requests = []ledger.PayoutChargeRequest{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"payout_charge_requests": requests})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20429,6 +20466,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /deferred-revenue-movements", s.handleListDeferredRevenueMovements)
 	mux.HandleFunc("GET /expense-movements", s.handleListExpenseMovements)
 	mux.HandleFunc("GET /loyalty-movements", s.handleListLoyaltyMovements)
+	mux.HandleFunc("GET /payout-charge-requests", s.handleListPayoutChargeRequests)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)

@@ -11770,6 +11770,21 @@ triggers no expiry sweep, and returns no cardholder
 identity beyond the movement rows' own fields; issuing,
 redeeming, and expiring stay on the Go API.
 
+`GET /payout-charge-requests?payout_id=` (LG-597) lists one
+payout's recorded MT191 charge requests
+(`msg_id`/`payout_id`/`currency`/`amount_cents`/`details`/
+`status`/`actor`/`applied_at`) in apply order, in a
+`{"payout_charge_requests": [...]}` envelope, so the operator
+can see the pending decision queue for a payout out of
+process instead of only learning of a request when it was
+applied. `payout_id` is required: a missing or blank value is
+a `400`, never an unfiltered dump of every payout's requests;
+an unknown payout (or one with no requests recorded) is an
+empty list (`[]`, never `null`), not a `404`. It is a pure
+read: it decides nothing, debits no charge, and posts no
+entry; applying a request stays on `POST /exports/mt191/apply`
+and any approval or refusal is a separate operator action.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
