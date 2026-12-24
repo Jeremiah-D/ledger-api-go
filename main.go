@@ -18792,6 +18792,44 @@ func (s *server) handleListPayoutCharges(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"payout_charges": charges})
 }
 
+// handleListMT202Charges implements
+// GET /mt202-charges?mt202_ref= (LG-599): one MT202
+// instruction's recorded MT290 charge advices
+// (msg_id/mt202_ref/currency/amount_cents/details/actor/
+// applied_at) in apply order, in a {"mt202_charges": [...]}
+// envelope, so finance can reconcile a correspondent bank's
+// fee advices against an MT202 out of process instead of only
+// learning of an advice when it was applied -- the MT202-side
+// counterpart of GET /payout-charges (LG-598). mt202_ref is
+// required: a missing or blank value is a 400, never an
+// unfiltered dump of every MT202's advices. An unknown MT202
+// (or one with no advices recorded) is an empty list ([],
+// never null), not a 404, matching the accessor. Pure read:
+// an advice is evidence, not a debit instruction -- it posts
+// no entry, debits no charge, emits no audit event, and
+// changes no state; applying an advice stays on
+// POST /exports/mt290/apply. The API-key scope gate needs
+// read:ledger for every GET, so the list is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/mt202-charges?mt202_ref=MT202-1'
+func (s *server) handleListMT202Charges(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	mt202Ref := strings.TrimSpace(r.URL.Query().Get("mt202_ref"))
+	if mt202Ref == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mt202_ref required"})
+		return
+	}
+	charges, _ := s.ledgerFor(r).GetMT202Charges(mt202Ref)
+	if charges == nil {
+		charges = []ledger.MT202ChargeAdvice{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mt202_charges": charges})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20505,6 +20543,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /loyalty-movements", s.handleListLoyaltyMovements)
 	mux.HandleFunc("GET /payout-charge-requests", s.handleListPayoutChargeRequests)
 	mux.HandleFunc("GET /payout-charges", s.handleListPayoutCharges)
+	mux.HandleFunc("GET /mt202-charges", s.handleListMT202Charges)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)

@@ -11800,6 +11800,22 @@ recorded) is an empty list (`[]`, never `null`), not a
 instruction, so it posts no entry and debits no charge;
 applying an advice stays on `POST /exports/mt190/apply`.
 
+`GET /mt202-charges?mt202_ref=` (LG-599) lists one MT202
+instruction's recorded MT290 charge advices
+(`msg_id`/`mt202_ref`/`currency`/`amount_cents`/`details`/
+`actor`/`applied_at`) in apply order, in a
+`{"mt202_charges": [...]}` envelope, so finance can reconcile
+a correspondent bank's fee advices against an MT202 out of
+process instead of only learning of an advice when it was
+applied -- the MT202-side counterpart of
+`GET /payout-charges`. `mt202_ref` is required: a missing or
+blank value is a `400`, never an unfiltered dump of every
+MT202's advices; an unknown MT202 (or one with no advices
+recorded) is an empty list (`[]`, never `null`), not a
+`404`. It is a pure read: an advice is evidence, not a debit
+instruction, so it posts no entry and debits no charge;
+applying an advice stays on `POST /exports/mt290/apply`.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET
