@@ -11833,6 +11833,24 @@ month (`200` `[]`, `settled=true`). It is a pure read: it
 settles nothing, closes no month, and prices no quote;
 settling stays on the Go API (`SettleMakerRebates`).
 
+`GET /report-runs?schedule_id=&limit=` (LG-601) lists one
+report subscription's bounded run history
+(`schedule_id`/`run_seq`/`kind`/`due_at`/`fired_at`/
+`status`/`error`/`report_bytes`/`skipped_runs`), newest
+first, in a `{"report_runs": [...]}` envelope, so
+compliance can check out of process whether a recurring
+report actually ran, why a run failed, and how many nominal
+runs were skipped. `schedule_id` is required: a missing or
+blank value is a `400`, never an unfiltered dump. `limit`
+is optional: absent or `0` lists the whole retained
+history, a non-integer or negative value is a `400`. An
+unknown schedule is a `404`, while a known schedule with no
+runs yet is `200` `[]`, never `null`. It is a pure read: it
+triggers no sweep, generation, or delivery, and returns run
+metadata only -- never the report body or the sink
+credential; creating/pausing/cancelling subscriptions stays
+on the Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

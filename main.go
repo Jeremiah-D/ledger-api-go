@@ -18873,6 +18873,67 @@ func (s *server) handleListRebateSettlement(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"rebate_settlement": rows, "settled": settled})
 }
 
+// handleListReportRuns implements
+// GET /report-runs?schedule_id=&limit= (LG-601): one report
+// subscription's bounded run history (schedule_id/run_seq/
+// kind/due_at/fired_at/status/error/report_bytes/
+// skipped_runs), newest first, in a {"report_runs": [...]}
+// envelope, so compliance can check out of process whether a
+// recurring report actually ran, why a run failed, and how
+// many nominal runs were skipped -- until now ListReportRuns
+// was Go API only and no report-schedule route existed at
+// all, unlike transfer schedules (GET
+// /transfer-schedules/{id}/runs). schedule_id is required: a
+// missing or blank value is a 400, never an unfiltered dump.
+// limit is optional: absent or 0 lists the whole retained
+// history, a non-integer or negative value is a 400 (the
+// handleListScheduleRuns convention). An unknown schedule is
+// a 404 (the accessor's error semantics, like the transfer
+// runs list), while a known schedule with no runs yet is
+// 200 [], never null. Pure read: it triggers no sweep,
+// generation, or delivery, emits no audit event, and returns
+// run metadata only -- never the report body or the sink
+// credential; creating/pausing/cancelling subscriptions stays
+// on the Go API. The API-key scope gate needs read:ledger
+// for every GET, so the list is covered exactly like the
+// other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/report-runs?schedule_id=daily-reconcile'
+//	curl -s 'localhost:8080/report-runs?schedule_id=daily-reconcile&limit=10'
+func (s *server) handleListReportRuns(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("schedule_id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "schedule_id required"})
+		return
+	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		var err error
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid limit: must be a non-negative integer"})
+			return
+		}
+	}
+	runs, err := s.ledgerFor(r).ListReportRuns(id, limit)
+	if err != nil {
+		if errors.Is(err, ledger.ErrReportScheduleNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if runs == nil {
+		runs = []ledger.ReportRun{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report_runs": runs})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20588,6 +20649,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /payout-charges", s.handleListPayoutCharges)
 	mux.HandleFunc("GET /mt202-charges", s.handleListMT202Charges)
 	mux.HandleFunc("GET /rebate-settlement", s.handleListRebateSettlement)
+	mux.HandleFunc("GET /report-runs", s.handleListReportRuns)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)
