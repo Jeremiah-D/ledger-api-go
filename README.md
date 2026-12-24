@@ -11816,6 +11816,23 @@ recorded) is an empty list (`[]`, never `null`), not a
 instruction, so it posts no entry and debits no charge;
 applying an advice stays on `POST /exports/mt290/apply`.
 
+`GET /rebate-settlement?month=` (LG-600) lists one month's
+stored maker-rebate accrual schedule
+(`account`/`month`/`volume_cents`/`tier_index`/`rebate_bps`/
+`rebate_cents`/`wash_excluded_cents`/`wash_excluded_trades`)
+in account order, in a `{"rebate_settlement": [...],
+"settled": bool}` envelope, so finance can reconcile what
+each maker accrued -- and what wash volume was excluded --
+out of process instead of only seeing the schedule when the
+month was settled. `month` is required: a missing or blank
+value is a `400`, never an unfiltered dump, and a malformed
+month (not `YYYY-MM`) is a `400`. The `settled` flag
+distinguishes an unsettled month (`200` `[]`,
+`settled=false`, not a `404`) from a settled zero-activity
+month (`200` `[]`, `settled=true`). It is a pure read: it
+settles nothing, closes no month, and prices no quote;
+settling stays on the Go API (`SettleMakerRebates`).
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

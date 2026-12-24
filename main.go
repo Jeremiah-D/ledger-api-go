@@ -18830,6 +18830,49 @@ func (s *server) handleListMT202Charges(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"mt202_charges": charges})
 }
 
+// handleListRebateSettlement implements
+// GET /rebate-settlement?month= (LG-600): one month's stored
+// maker-rebate accrual schedule (account/month/volume_cents/
+// tier_index/rebate_bps/rebate_cents/wash_excluded_cents/
+// wash_excluded_trades) in account order, in a
+// {"rebate_settlement": [...], "settled": bool} envelope, so
+// finance can reconcile what each maker accrued -- and what
+// wash volume was excluded -- out of process instead of only
+// seeing the schedule when the month was settled. month is
+// required: a missing or blank value is a 400, never an
+// unfiltered dump, and a malformed month (not YYYY-MM) is a
+// 400 carrying ErrInvalidRebateMonth. The settled flag
+// distinguishes an unsettled month (200 [], settled=false,
+// not a 404) from a settled zero-activity month (200 [],
+// settled=true). Pure read: it settles nothing, closes no
+// month, prices no quote, and emits no audit event; settling
+// stays on the Go API (SettleMakerRebates). The API-key scope
+// gate needs read:ledger for every GET, so the list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/rebate-settlement?month=2026-11'
+func (s *server) handleListRebateSettlement(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	month := strings.TrimSpace(r.URL.Query().Get("month"))
+	if month == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "month required"})
+		return
+	}
+	rows, settled, err := s.ledgerFor(r).MakerRebateSettlement(month)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if rows == nil {
+		rows = []ledger.RebateQuote{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rebate_settlement": rows, "settled": settled})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -20544,6 +20587,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /payout-charge-requests", s.handleListPayoutChargeRequests)
 	mux.HandleFunc("GET /payout-charges", s.handleListPayoutCharges)
 	mux.HandleFunc("GET /mt202-charges", s.handleListMT202Charges)
+	mux.HandleFunc("GET /rebate-settlement", s.handleListRebateSettlement)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)
