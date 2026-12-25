@@ -13896,6 +13896,24 @@ Environment:
   at runtime via `Ledger.SetHealthWatchWindowDivisor` (LG-356, audited
   as `health_watch_window_divisor_retuned`, no restart, never resets
   the rotation cursor) — and the write-path risk gates are untouched.
+  The same scan is also readable on demand, without enabling the
+  watchdog: `GET /balance-health-violations` (LG-604) lists the
+  invariants broken right now, sorted by (check, account, currency),
+  in a `{"balance_health_violations": [...]}` envelope (each row
+  carries `check`, `account`/`currency` where the check names one,
+  check-specific `details`, and `detected_at`) — which account and
+  currency breaks which invariant, and by how much, instead of only
+  the cumulative counter. A healthy book is `200 []`, never `null`.
+  Coverage differs per check: `negative_balance` and
+  `version_continuity` run in full on every scan, but
+  `accounting_equation` is a rotating spot check — each scan covers
+  ceil(n/divisor) of the (account, currency) keys (divisor 4 by
+  default), so every key is re-checked at least once every divisor
+  scans and a single `GET` does not promise full equation coverage.
+  The read is pure: it never emits a `balance_health_violation`
+  event or bumps the counter, so polling it cannot inflate the
+  incident signal (it advances only the scan rotation cursor, as a
+  watchdog tick does).
 - `LEDGER_FX_RATE_WATCH_INTERVAL` — enables the background FX-rate
   expiry watch, e.g. `LEDGER_FX_RATE_WATCH_INTERVAL=5m`. Each tick scans
   the rate table, read-only, and edge-triggers `fx_rate_stale` when a

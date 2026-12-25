@@ -6613,6 +6613,52 @@ func (s *server) handleListFXRateInconsistencies(w http.ResponseWriter, r *http.
 	})
 }
 
+// handleListBalanceHealthViolations implements
+// GET /balance-health-violations (LG-604): the balance-health
+// invariants broken right now, on demand -- every violation
+// one read-only scan finds, sorted by (check, account,
+// currency), in a {"balance_health_violations": [...]}
+// envelope (each row: check, account/currency where the check
+// names one, check-specific details, detected_at). Until now
+// ScanBalanceHealth was reachable only from the opt-in
+// background watchdog (LEDGER_HEALTH_WATCH_INTERVAL), so
+// outside the process an operator could see only the
+// cumulative ledger_balance_health_violations_total counter,
+// never which account/currency currently breaks which
+// invariant or by how much -- and with the watchdog unset,
+// nothing at all. No parameters: the scan takes none, and
+// there is no gate to misreport as healthy. A healthy book
+// is 200 [] (never null). Coverage caveat, pinned here and
+// in the README: negative_balance and version_continuity run
+// in full on every scan, but accounting_equation is a
+// rotating spot check -- each scan covers ceil(n/divisor)
+// of the (account, currency) keys (divisor 4 by default,
+// revisable via SetHealthWatchWindowDivisor, LG-356), so
+// every key is re-checked at least once every divisor scans
+// and one GET does not promise full equation coverage.
+// Pure read: it calls only the read-only scan, never
+// RunHealthCheck, so it emits no balance_health_violation
+// audit event and bumps no counter; the only state it moves
+// is the scan rotation cursor (observability state, exactly
+// as a watchdog tick does). Revising the watch interval or
+// window divisor and repairing anything stay off this route.
+// The API-key scope gate needs read:ledger for every GET, so
+// the list is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/balance-health-violations
+func (s *server) handleListBalanceHealthViolations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	rows := s.ledgerFor(r).ScanBalanceHealth()
+	if rows == nil {
+		rows = []ledger.HealthViolation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"balance_health_violations": rows})
+}
+
 // handleListFXRateBreakers implements GET /fx-rate-breakers
 // (LG-582): every configured FX rate-move circuit breaker
 // sorted by (from, to), so an operator can audit each pair's
@@ -20635,6 +20681,11 @@ func (s *server) handler() http.Handler {
 	// current cycles past the given threshold, read-only
 	// (listing never reports, counts or re-arms the watcher).
 	mux.HandleFunc("GET /fx-rate-inconsistencies", s.handleListFXRateInconsistencies)
+	// LG-604: on-demand balance-health violation list --
+	// invariants broken right now, read-only (listing never
+	// audits, counts or repairs; equation check is a rotating
+	// spot check, not full coverage per GET).
+	mux.HandleFunc("GET /balance-health-violations", s.handleListBalanceHealthViolations)
 	// LG-583: settlement-cutoff inventory — every configured
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
