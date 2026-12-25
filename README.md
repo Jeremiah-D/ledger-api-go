@@ -4211,12 +4211,20 @@ operator 补全字段后可重新走完整的 `CreatePayout` 门控重新提交�
   快照不带修复队列，灾备恢复后回默认值 7 天，须重设。
 - 审计链：`repair_enqueued`（before 快照）、`repair_resubmitted`
   （before + after，含 `success` 标志）、TTL 路径 `repair_expired`。
-- HTTP：`POST /repairs/{id}/fix`（body `{"fixed_fields": {...}}`，
+- HTTP：`GET /repairs/{id}`（LG-602）读回一条修复记录，信封
+  `{"repair": {...}}`，含 `reason_code` / `status` / `repair_count` /
+  TTL 与完整 instruction 快照（与 `GET /payouts/{id}` 同暴露等级）；
+  未知记录 `404`，终态（resubmitted/expired）记录仍可读核对
+  `payout_id`；纯只读、不触发 sweep、不做 lazy expiry——过 TTL 未
+  sweep 的记录仍显示 `open`，直到 `SweepExpiredRepairs` 运行。
+  `POST /repairs/{id}/fix`（body `{"fixed_fields": {...}}`，
   operator 身份走 `x-ledger-actor` 头）。错误映射：未知记录 `404`、终态
   记录 `409`、未知字段名/非法金额 `400`、重提仍过不了 STP 门控 `422`
   （记录保持 open 可再修——这是队列的正常工作状态，不是 500）。
 
 ```bash
+curl -s localhost:8080/repairs/repair-3
+# 200 {"repair":{"id":"repair-3","reason_code":"missing_field","status":"open",...}}
 curl -s -X POST -H 'x-ledger-actor: ops' localhost:8080/repairs/repair-3/fix \
   -d '{"fixed_fields":{"destination":"FPS:6222000012345678"}}'
 # 200 {"payout":{"id":"po-2026-1043",...}}  —— payout 按原指令幂等键创建

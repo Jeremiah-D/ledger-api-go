@@ -13736,6 +13736,33 @@ func (s *server) handlePacs008Export(w http.ResponseWriter, r *http.Request) {
 	w.Write(doc)
 }
 
+// handleGetRepair implements GET /repairs/{id} (LG-602): returns
+// one parked repair record in a {"repair": {...}} envelope so an
+// operator holding a repair_id from an inbound apply error can see
+// its reason_code, status, repair_count and TTL before deciding to
+// POST /repairs/{id}/fix. Terminal (resubmitted/expired) records
+// stay readable for reconciliation. Purely read-only: no audit
+// event and no lazy expiry — a record past its TTL that has not
+// been swept still reads open until SweepExpiredRepairs runs. The
+// full instruction snapshot is returned, the same exposure level
+// as GET /payouts/{id}. Unknown ID is 404. The API-key scope gate
+// needs read:ledger for every GET, so this read is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/repairs/repair-3
+func (s *server) handleGetRepair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	rec, ok := s.ledgerFor(r).GetRepair(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "repair not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repair": rec})
+}
+
 // repairFixRequest is the POST /repairs/{id}/fix body: the admitted
 // field names (see ledger.RepairAndResubmit) the operator completed
 // on the parked instruction snapshot.
@@ -20741,6 +20768,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /exports/pacs010", s.handlePacs010Export)
 	mux.HandleFunc("GET /exports/pacs003", s.handlePacs003Export)
 	mux.HandleFunc("GET /exports/pacs008", s.handlePacs008Export)
+	mux.HandleFunc("GET /repairs/{id}", s.handleGetRepair)
 	mux.HandleFunc("POST /repairs/{id}/fix", s.handleRepairFix)
 	mux.HandleFunc("GET /exports/camt052", s.handleCAMT052Export)
 	mux.HandleFunc("GET /exports/camt053", s.handleCAMT053Export)
