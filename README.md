@@ -13936,7 +13936,25 @@ Environment:
   revision does not survive a restart — the env value governs the next
   start. The threshold is the stale window only: the scan interval
   (`LEDGER_FX_RATE_WATCH_INTERVAL`) sets the cadence, and each rate's
-  own TTL sets its expiry.
+  own TTL sets its expiry. The same scan is also readable on demand,
+  without enabling the watcher: `GET /fx-rate-alerts` (LG-605) lists
+  every already-expired rate, and
+  `GET /fx-rate-alerts?warning_threshold=72h` additionally lists rates
+  expiring within that window, sorted by (from, to), in a
+  `{"fx_rate_alerts": [...], "warning_threshold_seconds": N,
+  "stale_warnings_enabled": bool}` envelope (each row carries
+  `from_currency`/`to_currency`, `num`/`den`, `effective_version`,
+  `expires_at`, `kind` `stale`|`expired`, and `detected_at`) — which
+  pair has expired or is about to, instead of only the cumulative
+  counters. `warning_threshold` is an optional Go duration: absent
+  means stale warnings are off (only expired rates list, with
+  `stale_warnings_enabled: false` echoed so that state is never misread
+  as "nothing expiring soon"), while a supplied but unparsable, blank
+  or `<= 0` value is a `400`, never silently treated as off. No alerts
+  is `200 []`, never `null`. The read is pure: it never emits an
+  `fx_rate_stale`/`fx_rate_expired` event, bumps no counter, and leaves
+  the watcher's edge-trigger dedup marks untouched, so polling it
+  cannot suppress or duplicate a watcher alert.
 - `LEDGER_FX_CONSISTENCY_INTERVAL` — enables the background FX
   triangular-consistency watch, e.g. `LEDGER_FX_CONSISTENCY_INTERVAL=5m`.
   Each tick scans the rate table, read-only, and edge-triggers

@@ -6659,6 +6659,66 @@ func (s *server) handleListBalanceHealthViolations(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, map[string]any{"balance_health_violations": rows})
 }
 
+// handleListFXRateAlerts implements
+// GET /fx-rate-alerts?warning_threshold= (LG-605): the rate
+// table's expiry alerts on demand -- every rate already
+// expired, plus (only when warning_threshold is given) every
+// rate expiring within that window, sorted by (from, to), in
+// a {"fx_rate_alerts": [...], "warning_threshold_seconds": N,
+// "stale_warnings_enabled": bool} envelope (each row:
+// from/to currency, num/den, effective_version, expires_at,
+// kind stale|expired, detected_at). Until now
+// ScanFXRateAlerts was reachable only from the opt-in
+// background expiry watch, so outside the process an operator
+// could see only the cumulative
+// ledger_fx_rate_stale_total/expired_total counters, never
+// which pair has expired or is about to -- and an expired
+// rate rejects cross-currency transfers with
+// ErrFXRateExpired, so the first signal was a failed booking.
+// warning_threshold is an optional Go duration (e.g. 72h):
+// absent means stale warnings are off and only expired rates
+// list, exactly the accessor's opt-in semantics, with
+// stale_warnings_enabled=false echoed so the disabled state
+// is never misread as "nothing expiring soon"; present but
+// unparsable, blank or <= 0 is a 400, never silently treated
+// as off. No alerts is 200 [] (never null). Pure read: it
+// calls only the read-only scan at the handler's UTC now,
+// never ReportFXRateAlerts, so it emits no
+// fx_rate_stale/expired audit event, bumps no counter, and
+// does not disturb the watcher edge-trigger dedup marks;
+// renewing or deleting a rate and revising the watch
+// interval/threshold stay off this route. The API-key scope
+// gate needs read:ledger for every GET, so the list is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-rate-alerts
+//	curl -s 'localhost:8080/fx-rate-alerts?warning_threshold=72h'
+func (s *server) handleListFXRateAlerts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var threshold time.Duration
+	if r.URL.Query().Has("warning_threshold") {
+		parsed, err := time.ParseDuration(strings.TrimSpace(r.URL.Query().Get("warning_threshold")))
+		if err != nil || parsed <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid warning_threshold: must be a positive duration"})
+			return
+		}
+		threshold = parsed
+	}
+	rows := s.ledgerFor(r).ScanFXRateAlerts(time.Now().UTC(), threshold)
+	if rows == nil {
+		rows = []ledger.FXRateAlert{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fx_rate_alerts":            rows,
+		"warning_threshold_seconds": threshold.Seconds(),
+		"stale_warnings_enabled":    threshold > 0,
+	})
+}
+
 // handleListFXRateBreakers implements GET /fx-rate-breakers
 // (LG-582): every configured FX rate-move circuit breaker
 // sorted by (from, to), so an operator can audit each pair's
@@ -20686,6 +20746,11 @@ func (s *server) handler() http.Handler {
 	// audits, counts or repairs; equation check is a rotating
 	// spot check, not full coverage per GET).
 	mux.HandleFunc("GET /balance-health-violations", s.handleListBalanceHealthViolations)
+	// LG-605: on-demand FX rate expiry-alert list -- expired
+	// rates, plus stale ones inside an opt-in warning window,
+	// read-only (listing never reports, counts or re-arms the
+	// watcher).
+	mux.HandleFunc("GET /fx-rate-alerts", s.handleListFXRateAlerts)
 	// LG-583: settlement-cutoff inventory — every configured
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
