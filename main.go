@@ -6561,6 +6561,58 @@ func (s *server) handleListCorrespondentFees(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"correspondent_fees": rows})
 }
 
+// handleListFXRateInconsistencies implements
+// GET /fx-rate-inconsistencies?threshold_bps= (LG-603): the
+// rate table current triangular inconsistencies on demand --
+// every directed 3-cycle A->B->C->A whose exact product
+// deviates from 1 by more than threshold_bps basis points,
+// sorted by canonical path, in a
+// {"fx_rate_inconsistencies": [...], "threshold_bps": N}
+// envelope (each row: path, legs, exact product and
+// deviation_bps as "num/den" strings, detected_at). Until now
+// ScanFXRateInconsistency was reachable only from the opt-in
+// background consistency watch, so an operator could not ask
+// whether the live table currently leaks triangular arbitrage
+// without waiting for a watcher tick (or enabling the watcher
+// at all). threshold_bps is required and must be a positive
+// integer: missing, blank, non-integer or <= 0 is a 400 --
+// the accessor treats a non-positive threshold as "check
+// disabled" and returns nil, and the HTTP layer must never
+// report that disabled state as a consistent table, nor invent
+// a default gate the operator did not choose. A consistent
+// table is 200 [] (never null) with the threshold echoed.
+// Pure read: it calls only the read-only scan, never
+// ReportFXRateInconsistency, so it emits no
+// fx_rate_inconsistent audit event, bumps no counter, and
+// does not disturb the watcher edge-trigger dedup marks;
+// revising the watch threshold/interval and blocking
+// conversions stay off this route. The API-key scope gate
+// needs read:ledger for every GET, so the list is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/fx-rate-inconsistencies?threshold_bps=50'
+func (s *server) handleListFXRateInconsistencies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("threshold_bps"))
+	thresholdBps, err := strconv.ParseInt(raw, 10, 64)
+	if raw == "" || err != nil || thresholdBps <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid threshold_bps: must be a positive integer"})
+		return
+	}
+	rows := s.ledgerFor(r).ScanFXRateInconsistency(thresholdBps)
+	if rows == nil {
+		rows = []ledger.FXRateInconsistency{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fx_rate_inconsistencies": rows,
+		"threshold_bps":           thresholdBps,
+	})
+}
+
 // handleListFXRateBreakers implements GET /fx-rate-breakers
 // (LG-582): every configured FX rate-move circuit breaker
 // sorted by (from, to), so an operator can audit each pair's
@@ -20579,6 +20631,10 @@ func (s *server) handler() http.Handler {
 	// pair's deviation budget, anchor and trip state,
 	// read-only (listing never evaluates a live rate).
 	mux.HandleFunc("GET /fx-rate-breakers", s.handleListFXRateBreakers)
+	// LG-603: on-demand FX triangular-inconsistency list --
+	// current cycles past the given threshold, read-only
+	// (listing never reports, counts or re-arms the watcher).
+	mux.HandleFunc("GET /fx-rate-inconsistencies", s.handleListFXRateInconsistencies)
 	// LG-583: settlement-cutoff inventory — every configured
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).

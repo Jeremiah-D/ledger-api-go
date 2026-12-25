@@ -6244,6 +6244,24 @@ mark). Unset or invalid interval disables the watcher; unset or invalid
 threshold disables the check — the threshold is opt-in, so microscopic
 feed wobble never pages by default.
 
+The same scan is also readable on demand, without enabling
+the watcher: `GET /fx-rate-inconsistencies?threshold_bps=50`
+(LG-603) lists every directed 3-cycle whose exact product
+deviates from 1 by more than the given threshold, sorted by
+canonical path, in a
+`{"fx_rate_inconsistencies": [...], "threshold_bps": 50}`
+envelope (each row carries `path`, `legs`, the exact
+`product` and `deviation_bps` as `"num/den"` strings, and
+`detected_at`). `threshold_bps` is required and must be a
+positive integer — missing, non-integer or `<= 0` is a
+`400`, never a silently disabled check reported as a
+consistent table, and no default gate is invented. A
+consistent table is `200 []`, never `null`. The read is
+pure: it never emits an `fx_rate_inconsistent` event, bumps
+no counter, and leaves the watcher's edge-trigger dedup
+marks untouched, so polling it cannot suppress or duplicate
+a watcher alert.
+
 **Manual FX rate overrides (dual control).** When the feed is wrong — a
 stale quote, a market dislocation — an operator can propose a manual
 override price for one directional pair via `SetRateOverride(from, to,
