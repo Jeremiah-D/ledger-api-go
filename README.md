@@ -3243,6 +3243,19 @@ account IDs only, no balances, and it is a pure read that never
 marks or unmarks — `MarkClientMoneyAccount` and
 `UnmarkClientMoneyAccount` stay on the Go API.
 
+`GET /client-money/segregation-report` (LG-606) returns the
+segregation report in a `{"segregation_report": {...}}`
+envelope: per-(account, currency) client-money balances
+(sorted by account, then currency), per-currency totals
+(`client_money_cents`, `required_cents`, `segregated_cents`
+recomputed independently from the journal rows, and
+`gap_cents`), and `gap_zero`. An empty report is 200 with
+`accounts` and `totals` as `[]` and `gap_zero: true`. A marked
+account with no balance or postings contributes no `accounts`
+row — the marked-account inventory itself is
+`GET /client-money/accounts` above. It is a pure read that
+never marks or unmarks an account.
+
 ### Journal rules (`PUT /rules/{id}` / `DELETE /rules/{id}` / `GET /rules`)
 
 Opt-in automatic journaling: rules that match raw journal postings on

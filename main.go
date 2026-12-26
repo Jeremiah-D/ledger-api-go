@@ -6421,6 +6421,44 @@ func (s *server) handleListClientMoneyAccounts(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 
+// handleGetSegregationReport implements GET
+// /client-money/segregation-report (LG-606): the client-money
+// segregation report, so an operator or regulator can answer
+// "how much client money per account and currency, how much
+// must be held segregated versus how much the journal rows
+// recompute to, and is the gap zero" without process-internal
+// access. The envelope is {"segregation_report": {...}} with
+// the accessor's own shape {accounts, totals, gap_zero}:
+// accounts sorted by (account, currency), totals by currency.
+// An empty report is 200 with accounts and totals as [],
+// never null, and gap_zero true (the accessor's empty slices
+// are nil, so the handler normalizes them). Caveat: a marked
+// account with no balance or postings contributes no accounts
+// row — the marked-account inventory itself is GET
+// /client-money/accounts (LG-578). Pure read: it never marks
+// or unmarks an account (MarkClientMoneyAccount and
+// UnmarkClientMoneyAccount stay on the Go API), emits no
+// audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the report is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/client-money/segregation-report
+func (s *server) handleGetSegregationReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	report := s.ledgerFor(r).SegregationReport()
+	if report.Accounts == nil {
+		report.Accounts = []ledger.ClientMoneyBalance{}
+	}
+	if report.Totals == nil {
+		report.Totals = []ledger.SegregationCurrencyTotal{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"segregation_report": report})
+}
+
 // handleListDeferredRevenues implements GET
 // /deferred-revenues (LG-579): every deferred revenue contract
 // sorted by contract ID, so an operator can see each upfront
@@ -20751,6 +20789,11 @@ func (s *server) handler() http.Handler {
 	// read-only (listing never reports, counts or re-arms the
 	// watcher).
 	mux.HandleFunc("GET /fx-rate-alerts", s.handleListFXRateAlerts)
+	// LG-606: client-money segregation report — per-account
+	// balances, per-currency required vs journal-recomputed
+	// segregated totals and the zero-gap assertion, read-only
+	// (reading never marks or unmarks an account).
+	mux.HandleFunc("GET /client-money/segregation-report", s.handleGetSegregationReport)
 	// LG-583: settlement-cutoff inventory — every configured
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
