@@ -12811,8 +12811,14 @@ Semantics:
   commit path never blocks on a slow consumer — the stream ends with
   `: slow-consumer-disconnected`, and the consumer reconnects with
   its last id. (This is the Go equivalent of a writableLength guard.)
-  Slow-consumer drops are counted by the outbox; open streams are the
-  `ledger_outbox_stream_connections` gauge on `GET /metrics`.
+  Slow-consumer drops are counted by the outbox and readable at
+  `GET /events/stream/slow-drops` (`{"slow_drops": N}`, tenant-scoped
+  like the stream, 404 fail-closed when the outbox is disabled —
+  never a misleading zero; LG-610); open streams are the
+  `ledger_outbox_stream_connections` gauge and kicked consumers the
+  `ledger_outbox_stream_slow_drops_total` counter on `GET /metrics`
+  (distinct from `ledger_outbox_dropped_total`, which counts outbox
+  write-queue drops).
 - **Heartbeat.** The `: ping` interval is 15s by default and revisable at
   runtime via `SetOutboxStreamHeartbeatInterval` (LG-345, no restart;
   non-positive rejected, same-value a no-op, each real revision recorded
@@ -13437,6 +13443,11 @@ curl -s localhost:8080/metrics
   by automatic posting rules (LG-132), one series per rule name.
 - `ledger_outbox_stream_connections` — currently open
   `GET /events/stream` live tails (gauge).
+- `ledger_outbox_stream_slow_drops_total` — live-tail subscribers
+  dropped for falling behind their bounded queue (LG-610): kicked
+  SSE consumers that must reconnect; synced from the ledgers on
+  every scrape, also readable per tenant at
+  `GET /events/stream/slow-drops`.
 - `ledger_fx_transfers_total` — `POST /transfers` requests that attempted
   a cross-currency transfer, including rejected ones.
 - `ledger_period_rejections_total` — journal-writing requests rejected

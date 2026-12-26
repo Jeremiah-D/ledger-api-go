@@ -1127,6 +1127,14 @@ type Metrics struct {
 	// stream opens, decremented when it closes. Exported as the
 	// ledger_outbox_stream_connections gauge.
 	OutboxStreamConnections atomic.Int64
+	// OutboxStreamSlowDropsTotal counts live-tail subscribers the
+	// outbox dropped for falling behind their bounded queue
+	// (LG-610): kicked SSE consumers that must reconnect. Synced
+	// from the ledgers on every scrape, like the outbox write
+	// counters; distinct from OutboxDroppedTotal, which counts
+	// outbox write-queue drops. Exported as
+	// ledger_outbox_stream_slow_drops_total.
+	OutboxStreamSlowDropsTotal atomic.Uint64
 	// SettlementRuns counts GET /settlement requests served (all
 	// formats: json, csv, sql).
 	SettlementRuns atomic.Uint64
@@ -1938,6 +1946,9 @@ func (m *Metrics) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	writeGauge(&sb, "ledger_outbox_stream_connections",
 		"Current open GET /events/stream live tails (LG-133): SSE connections receiving the domain-event outbox in real time.",
 		m.OutboxStreamConnections.Load())
+	writeCounter(&sb, "ledger_outbox_stream_slow_drops_total",
+		"Total GET /events/stream live-tail subscribers dropped for falling behind their bounded queue (LG-610): kicked SSE consumers that must reconnect with their last id. Synced from the ledgers on every scrape.",
+		m.OutboxStreamSlowDropsTotal.Load())
 	writeCounter(&sb, "ledger_settlement_runs_total",
 		"Total GET /settlement requests served (all formats).",
 		m.SettlementRuns.Load())

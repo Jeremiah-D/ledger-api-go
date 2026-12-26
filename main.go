@@ -17299,6 +17299,32 @@ func (s *server) handleOutboxStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleOutboxStreamSlowDrops implements GET /events/stream/slow-drops
+// (LG-610): the read-only count of live-tail subscribers the outbox
+// dropped for falling behind their bounded queue (see
+// handleOutboxStream's backpressure note). Until now that counter
+// (Ledger.OutboxSlowDrops) had no surface outside the process: the
+// only stream series were the open-connections gauge and
+// ledger_outbox_dropped_total, which counts outbox write-queue drops
+// — a different failure. This endpoint and the
+// ledger_outbox_stream_slow_drops_total counter make "how many SSE
+// consumers were kicked and must reconnect" visible to operators.
+//
+// Tenant scope rides ledgerFor(r), exactly like GET /events/stream.
+// Without an attached outbox it 404s fail-closed with the stream's own
+// wording: a disabled outbox must never read as "zero drops". Pure
+// read: it neither subscribes nor kicks a connection, and writes no
+// audit event.
+func (s *server) handleOutboxStreamSlowDrops(w http.ResponseWriter, r *http.Request) {
+	l := s.ledgerFor(r)
+	drops, ok := l.OutboxSlowDrops()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "domain event outbox disabled (LEDGER_OUTBOX_DIR unset)"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]uint64{"slow_drops": drops})
+}
+
 // outboxStreamCursor resolves the stream's resume point: the ?cursor=
 // opaque page cursor first, then the standard Last-Event-ID header
 // (the raw seq the stream sends as the SSE id). Empty means "from the
@@ -21071,6 +21097,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /pii/erasures", s.handleListPIIErasures)
 	mux.HandleFunc("GET /events", s.handleOutboxEvents)
 	mux.HandleFunc("GET /events/stream", s.handleOutboxStream)
+	mux.HandleFunc("GET /events/stream/slow-drops", s.handleOutboxStreamSlowDrops)
 	mux.HandleFunc("GET /webhooks/deliveries", s.handleWebhookDeliveries)
 	mux.HandleFunc("GET /accounts/{id}/balance", s.handleBalance)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
@@ -21234,6 +21261,7 @@ func (s *server) handler() http.Handler {
 		// single-tenant deployment (whose only tenant is the default)
 		// reports exactly what it always did.
 		var auditWritten, auditDropped, outboxWritten, outboxDropped uint64
+		var outboxStreamSlowDrops uint64
 		var breaches, ruleLegs, freezeReleases, healthViolations uint64
 		var limitOrderFills, limitOrderCancels uint64
 		var deferredSettlements uint64
@@ -21289,6 +21317,13 @@ func (s *server) handler() http.Handler {
 			if written, dropped, ok := l.OutboxStats(); ok {
 				outboxWritten += written
 				outboxDropped += dropped
+			}
+			// The slow-consumer drop counter likewise lives in the
+			// outbox: drops happen inside Emit when a live-tail
+			// subscriber's bounded queue fills, not in a handler
+			// (see ledger/outbox.go, LG-610).
+			if drops, ok := l.OutboxSlowDrops(); ok {
+				outboxStreamSlowDrops += drops
 			}
 			breaches += l.BalanceWatchBreachCount()
 			paceAlerts += l.BudgetPaceAlertCount()
@@ -21392,6 +21427,7 @@ func (s *server) handler() http.Handler {
 		s.metrics.AuditDroppedTotal.Store(auditDropped)
 		s.metrics.OutboxEventsTotal.Store(outboxWritten)
 		s.metrics.OutboxDroppedTotal.Store(outboxDropped)
+		s.metrics.OutboxStreamSlowDropsTotal.Store(outboxStreamSlowDrops)
 		// The retention-deletion counter is synced from the ledgers
 		// like the audit-log counters above: the ledger is the source
 		// of truth, so the scrape overwrites (never accumulates) the
