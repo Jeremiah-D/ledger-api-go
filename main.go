@@ -4531,6 +4531,49 @@ func (s *server) handleAdjudicateRepresentment(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleGetRepresentment implements GET /disputes/{id}/representment
+// (LG-609): returns the payee's submitted evidence package in a
+// {"representment": {...}} envelope so an operator or arbiter can
+// read back the document hashes, statement, evidence-window expiry
+// and — after adjudication — the decision, adjudicator and
+// adjudicated_at before (or after) deciding, instead of relying on
+// the submission response. document_hashes is [] rather than null
+// for a statement-only package. An unknown dispute and a known
+// dispute with no evidence submitted are both 404 with distinct
+// messages. Purely read-only: no audit event, no metrics, and no
+// lazy window-expiry judgement — a package whose window has passed
+// but that has not been swept still reads back as stored until
+// SweepExpiredRepresentments runs. The API-key scope gate needs
+// read:ledger for every GET, so this read is covered exactly like
+// GET /disputes/{id} (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/disputes/d1/representment
+func (s *server) handleGetRepresentment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "dispute id required"})
+		return
+	}
+	l := s.ledgerFor(r)
+	if _, ok := l.GetDispute(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrDisputeNotFound.Error()})
+		return
+	}
+	rep, ok := l.GetRepresentment(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "ledger: dispute has no representment submitted"})
+		return
+	}
+	if rep.DocumentHashes == nil {
+		rep.DocumentHashes = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"representment": rep})
+}
+
 // handleListDisputes implements GET /disputes (LG-551): lists every
 // transfer dispute oldest-first ((created_at, id) order, the order
 // an operator works the chargeback queue in). ?status=open|resolved
@@ -20778,6 +20821,9 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /disputes", s.handleRaiseDispute)
 	mux.HandleFunc("POST /disputes/{id}/resolve", s.handleResolveDispute)
 	mux.HandleFunc("POST /disputes/{id}/representment", s.handleSubmitRepresentment)
+	// LG-609: representment evidence-package readback for the
+	// operator/arbiter (see ledger.GetRepresentment).
+	mux.HandleFunc("GET /disputes/{id}/representment", s.handleGetRepresentment)
 	mux.HandleFunc("POST /disputes/{id}/adjudicate", s.handleAdjudicateRepresentment)
 	mux.HandleFunc("GET /disputes", s.handleListDisputes)
 	mux.HandleFunc("GET /disputes/{id}", s.handleGetDispute)

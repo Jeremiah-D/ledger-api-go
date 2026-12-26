@@ -4379,6 +4379,15 @@ and an operator or arbiter adjudicates it:
   ID; `409` when no evidence was submitted, the representment was
   already adjudicated, or the dispute is already resolved; `400` on an
   unknown decision or an empty adjudicator.
+- `GET /disputes/{id}/representment` — read back the submitted evidence
+  package (LG-609) in a `{"representment": {...}}` envelope:
+  `document_hashes` (`[]`, never null, for a statement-only package),
+  `statement`, `submitted_at`, `window_expires_at`, and after
+  adjudication the `decision` / `adjudicator` / `adjudicated_at`.
+  `404` on an unknown dispute and on a known dispute with no evidence
+  submitted (distinct messages). Read-only: no lazy window-expiry
+  judgement — a package past its window that has not been swept still
+  reads back as stored.
 
 The window is fail-closed: a dispute with no representment when the
 window expires is **auto-upheld** by `Ledger.SweepExpiredRepresentments`
