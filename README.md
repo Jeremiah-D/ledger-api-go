@@ -12189,6 +12189,21 @@ report, err := l.PostNetting("cutoff-2026-10-11", []ledger.AccountID{"merch-a", 
 // report.Before / report.After: per-(account, currency) net positions around the settlement
 ```
 
+Over HTTP, `GET /netting/plan?session_id=&accounts=` previews
+the plan read-only before cut-off (LG-608): `session_id` is
+required, `accounts` is a required comma-separated participant
+list (items trimmed; an empty list, an empty item, or a
+duplicate is 400 with the accessor's error passed through),
+and the `{"netting_plan": {...}}` envelope carries
+`{session_id, accounts, before, transfers, after}` with empty
+slices as `[]`, never null. Unknown accounts are not 404 — a
+zero position is simply omitted, as the accessor reports it.
+The preview books nothing, registers no session idempotency
+key, emits no audit event, and moves no version: the same
+`session_id` can be previewed repeatedly and still be settled
+for real under that ID afterwards. Booking a settlement over
+HTTP is not offered on this route.
+
 ### RTGS liquidity-saving queue (`ledger/gridlock.go`)
 
 The RTGS view (LG-202): a payment arrives, the payer's account is

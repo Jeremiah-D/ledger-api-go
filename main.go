@@ -6697,6 +6697,70 @@ func (s *server) handleListBalanceHealthViolations(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, map[string]any{"balance_health_violations": rows})
 }
 
+// handleGetNettingPlan implements GET
+// /netting/plan?session_id=&accounts= (LG-608): the
+// multilateral netting settlement plan previewed read-only
+// before cut-off -- current net positions (before), the
+// greedy minimal transfer set (transfers, at most N-1 legs,
+// sorted by (currency, from, to)), and the simulated
+// residual positions (after), in a {"netting_plan": {...}}
+// envelope carrying the accessor's own shape
+// {session_id, accounts, before, transfers, after} (rows
+// sorted by (currency, account); entry_id is the
+// deterministic leg ID a later settlement would book).
+// Until now PlanNetting was reachable only in-process, so
+// an operator could not preview who owes what, which legs
+// settle it, or what residual stays owed outside the set
+// without blindly booking PostNetting. session_id is
+// required (missing or blank is 400, ErrEmptyNettingSession
+// passed through); accounts is a required comma-separated
+// list (each item trimmed; an empty list, an empty item, or
+// a duplicate is 400, the accessor's
+// ErrEmptyNettingAccounts / ErrEmptyNettingAccount /
+// ErrNettingDuplicateAccount passed through). Unknown
+// accounts are not 404: a zero position is simply omitted,
+// exactly as the accessor reports it. Empty before /
+// transfers / after are [] on the wire, never null. Pure
+// read: it calls only PlanNetting, never PostNetting, so
+// nothing books, no session idempotency key is registered,
+// no audit event fires, and the version does not move --
+// the same session_id can be previewed repeatedly and
+// still be settled for real under that ID afterwards.
+// Booking a settlement over HTTP stays off this route.
+// The API-key scope gate needs read:ledger for every GET,
+// so the preview is covered exactly like the other
+// operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/netting/plan?session_id=cutoff-1&accounts=merch-a,merch-b,merch-c'
+func (s *server) handleGetNettingPlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	q := r.URL.Query()
+	var accounts []ledger.AccountID
+	if raw := q.Get("accounts"); strings.TrimSpace(raw) != "" {
+		for _, item := range strings.Split(raw, ",") {
+			accounts = append(accounts, ledger.AccountID(strings.TrimSpace(item)))
+		}
+	}
+	plan, err := s.ledgerFor(r).PlanNetting(strings.TrimSpace(q.Get("session_id")), accounts)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if plan.Before == nil {
+		plan.Before = []ledger.NetPosition{}
+	}
+	if plan.Transfers == nil {
+		plan.Transfers = []ledger.NetTransfer{}
+	}
+	if plan.After == nil {
+		plan.After = []ledger.NetPosition{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"netting_plan": plan})
+}
+
 // handleListFXRateAlerts implements
 // GET /fx-rate-alerts?warning_threshold= (LG-605): the rate
 // table's expiry alerts on demand -- every rate already
@@ -20818,6 +20882,12 @@ func (s *server) handler() http.Handler {
 	// audits, counts or repairs; equation check is a rotating
 	// spot check, not full coverage per GET).
 	mux.HandleFunc("GET /balance-health-violations", s.handleListBalanceHealthViolations)
+	// LG-608: multilateral netting plan preview -- before /
+	// minimal transfers / residual after for a participant
+	// set, read-only (previewing never books, registers the
+	// session key, or audits; the same session_id stays
+	// settleable afterwards).
+	mux.HandleFunc("GET /netting/plan", s.handleGetNettingPlan)
 	// LG-605: on-demand FX rate expiry-alert list -- expired
 	// rates, plus stale ones inside an opt-in warning window,
 	// read-only (listing never reports, counts or re-arms the
