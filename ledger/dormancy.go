@@ -81,8 +81,22 @@ func (l *Ledger) IsDormant(a AccountID) bool {
 	return l.dormantLocked(a)
 }
 
+// ListDormantAccounts returns every account currently marked dormant,
+// sorted by account, each with when it was marked and its last journal
+// activity at marking time (LG-607). Pure read over the existing marks:
+// it never runs DetectDormant, so a quiet but unmarked account stays
+// unmarked, and it never reactivates, charges, or escheats. The empty
+// list is non-nil. The mark survives system adjusting entries posting
+// through the account; only ReactivateAccount clears it.
+func (l *Ledger) ListDormantAccounts() []DormancyRecord {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.dormantCopyLocked()
+}
+
 // dormantCopyLocked returns the dormancy records sorted by account, for
-// snapshots (see ExportSnapshot). Callers must hold l.mu.
+// snapshots (see ExportSnapshot) and ListDormantAccounts. Callers must
+// hold l.mu.
 func (l *Ledger) dormantCopyLocked() []DormancyRecord {
 	out := make([]DormancyRecord, 0, len(l.dormant))
 	for _, r := range l.dormant {

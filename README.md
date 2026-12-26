@@ -2361,6 +2361,16 @@ l.IsDormant("old-customer") // true
 l.ReactivateAccount("old-customer")
 ```
 
+`GET /dormant-accounts` (LG-607) lists every account currently marked
+dormant in a `{"dormant_accounts": [...]}` envelope, sorted by account,
+each row `{account, marked_at, last_activity}` (empty is `[]`, never
+null), so an operator can see who is marked without probing accounts
+one by one after a rejected booking. It is a pure read: it never runs
+`DetectDormant` (a quiet but unmarked account stays unmarked), never
+reactivates, charges, or escheats, and there is no lazy clearing — a
+system adjusting entry posting through a dormant account leaves the
+mark in place until `ReactivateAccount` clears it.
+
 A dormant account rejects operator `Post` and `Transfer` bookings with
 `ledger.ErrAccountDormant` until reactivated. The gate sits after the
 idempotency replay check (a replay of a pre-dormancy key still returns

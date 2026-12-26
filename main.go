@@ -6757,6 +6757,40 @@ func (s *server) handleListFXRateAlerts(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// handleListDormantAccounts implements GET /dormant-accounts
+// (LG-607): every account currently marked dormant, sorted by
+// account, in a {"dormant_accounts": [...]} envelope (each row:
+// account, marked_at, last_activity). Until now the marks were
+// visible only inside the process (IsDormant per account, the
+// snapshot export), so an operator could not list which accounts
+// are dormant, when each was marked, or when it last moved --
+// the first signal was a customer's operator Post/Transfer
+// rejected with ErrAccountDormant, then blind per-account
+// probing. No parameters and no ?account= single lookup. Empty
+// is 200 [] (never null). Pure read: it calls only
+// ListDormantAccounts, never DetectDormant, so a GET never newly
+// marks a quiet account, and it never reactivates, charges a
+// dormancy fee, or escheats; there is no lazy clearing either --
+// a system adjusting entry posting through a dormant account
+// leaves the mark in place until ReactivateAccount (Go API only)
+// clears it, so a listed account's operator bookings keep being
+// rejected after this GET. The API-key scope gate needs
+// read:ledger for every GET, so the list is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/dormant-accounts
+func (s *server) handleListDormantAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	rows := s.ledgerFor(r).ListDormantAccounts()
+	if rows == nil {
+		rows = []ledger.DormancyRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dormant_accounts": rows})
+}
+
 // handleListFXRateBreakers implements GET /fx-rate-breakers
 // (LG-582): every configured FX rate-move circuit breaker
 // sorted by (from, to), so an operator can audit each pair's
@@ -20794,6 +20828,10 @@ func (s *server) handler() http.Handler {
 	// segregated totals and the zero-gap assertion, read-only
 	// (reading never marks or unmarks an account).
 	mux.HandleFunc("GET /client-money/segregation-report", s.handleGetSegregationReport)
+	// LG-607: dormant-account inventory — every marked account
+	// with marked_at/last_activity, read-only (listing never
+	// detects, reactivates, charges or escheats).
+	mux.HandleFunc("GET /dormant-accounts", s.handleListDormantAccounts)
 	// LG-583: settlement-cutoff inventory — every configured
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
