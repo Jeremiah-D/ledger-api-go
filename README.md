@@ -11799,6 +11799,21 @@ nothing, triggers no breakage sweep, and returns no
 cardholder identity; issuing and redeeming stay on the
 Go API.
 
+`GET /gift-cards/{card_no}` (LG-614) reads back one card's
+current record (`card_no`/`currency`/`face_cents`/
+`balance_cents`/`breakage_cents`/`status`/`issued_at`/
+`last_activity_at`) in a `{"gift_card": {...}}` envelope, so
+support can tell an exhausted card from an expired one and
+verify the confirmed breakage and residual balance out of
+process instead of inferring state from the movement log
+alone. An unknown card number is a `404` — unlike the
+movements list above, which answers an unknown card with an
+empty list. Terminal exhausted and expired cards stay
+readable. It is a pure read: it issues and redeems nothing,
+triggers no breakage sweep, and returns no cardholder
+identity; issuing, redeeming, and breakage stay on the
+Go API.
+
 `GET /deferred-revenue-movements?contract_id=` (LG-594)
 lists one contract's movement log (receive, recognize, and
 terminate rows with

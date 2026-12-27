@@ -19105,6 +19105,39 @@ func (s *server) handleListGiftCardMovements(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"gift_card_movements": movements})
 }
 
+// handleGetGiftCard implements GET /gift-cards/{card_no}
+// (LG-614): read back one card's current record (currency,
+// face/balance/breakage cents, status, issued and
+// last-activity times) in a {"gift_card": {...}} envelope, so
+// support can tell an exhausted card from an expired one and
+// verify the confirmed breakage and residual out of process
+// instead of inferring state from the movement log alone. An
+// unknown card number is a 404 with the ErrUnknownGiftCard
+// wording — unlike the movements list, which answers an
+// unknown card with an empty list. Terminal exhausted and
+// expired cards stay readable. Pure read: it issues and
+// redeems nothing, triggers no breakage sweep, returns no
+// cardholder identity (the record carries none), emits no
+// audit event, and changes no state; issuing, redeeming, and
+// breakage stay on the Go API. The API-key scope gate needs
+// read:ledger for every GET, so the readback is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/gift-cards/GC-1'
+func (s *server) handleGetGiftCard(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	card, ok := s.ledgerFor(r).GiftCard(r.PathValue("card_no"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrUnknownGiftCard.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"gift_card": card})
+}
+
 // handleListDeferredRevenueMovements implements
 // GET /deferred-revenue-movements?contract_id= (LG-594): one
 // contract's movement log (receive, recognize, and terminate
@@ -21182,6 +21215,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /periods/auto-close", s.handleListPeriodAutoCloses)
 	mux.HandleFunc("GET /closed-periods", s.handleListClosedPeriods)
 	mux.HandleFunc("GET /gift-card-movements", s.handleListGiftCardMovements)
+	mux.HandleFunc("GET /gift-cards/{card_no}", s.handleGetGiftCard)
 	mux.HandleFunc("GET /deferred-revenue-movements", s.handleListDeferredRevenueMovements)
 	mux.HandleFunc("GET /expense-movements", s.handleListExpenseMovements)
 	mux.HandleFunc("GET /loyalty-movements", s.handleListLoyaltyMovements)
