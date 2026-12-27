@@ -11944,6 +11944,20 @@ metadata only -- never the report body or the sink
 credential; creating/pausing/cancelling subscriptions stays
 on the Go API.
 
+`GET /report-schedules/{id}` (LG-615) reads back one report
+subscription itself (`kind`/`params`/`interval` as a duration
+string/`next_run_at`/`ends_at`/`sink`/`status`/`run_seq`/
+`created_at`) in a `{"report_schedule": {...}}` envelope, so
+operations can tell whether a missing report means the
+subscription is paused, cancelled, completed, or pointed at
+the wrong sink. An unknown id is a `404`; paused, cancelled,
+and completed subscriptions stay readable. The sink returns
+only its `url` or `dir` -- the signing secret never
+serializes. It is a pure read: it triggers no sweep,
+generation, or delivery and returns no report body;
+creating/pausing/resuming/cancelling subscriptions stays on
+the Go API.
+
 ### `GET /tax-report` — tax/VAT report export
 
 The finance team's filing query: `GET

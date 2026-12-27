@@ -19472,6 +19472,47 @@ func (s *server) handleListReportRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"report_runs": runs})
 }
 
+// handleGetReportSchedule implements
+// GET /report-schedules/{id} (LG-615): read back one report
+// subscription itself (kind/params/interval as a duration
+// string/next_run_at/ends_at/sink/status/run_seq/created_at)
+// in a {"report_schedule": {...}} envelope, so operations can
+// tell out of process whether a missing report means the
+// subscription is paused, cancelled, completed, or pointed at
+// the wrong sink -- until now GetReportSchedule was Go API
+// only and the report family exposed just the run history
+// (GET /report-runs, LG-601), unlike transfer schedules which
+// already have a single-record read. An unknown id is a 404
+// with the ErrReportScheduleNotFound wording, matching the
+// run-history list. Paused, cancelled, and completed
+// subscriptions stay readable. The sink returns only its
+// url or dir: the signing secret never serializes
+// (json:"-"). Pure read: it triggers no sweep, generation,
+// or delivery, returns no report body, emits no audit event,
+// and changes no state; creating, pausing, resuming, and
+// cancelling subscriptions stays on the Go API. The API-key
+// scope gate needs read:ledger for every GET, so the readback
+// is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/report-schedules/daily-reconcile'
+func (s *server) handleGetReportSchedule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	sched, err := s.ledgerFor(r).GetReportSchedule(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, ledger.ErrReportScheduleNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"report_schedule": sched})
+}
+
 // closingAccountsRequest is the body of PUT /closing-accounts: the opt-in
 // P&L set and retained-earnings account for period-closing entries (see
 // ledger.SetClosingAccounts). An empty retained_earnings with no
@@ -21224,6 +21265,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /mt202-charges", s.handleListMT202Charges)
 	mux.HandleFunc("GET /rebate-settlement", s.handleListRebateSettlement)
 	mux.HandleFunc("GET /report-runs", s.handleListReportRuns)
+	mux.HandleFunc("GET /report-schedules/{id}", s.handleGetReportSchedule)
 	mux.HandleFunc("GET /idempotency-keys", s.handleListIdempotencyKeys)
 	mux.HandleFunc("PUT /closing-accounts", s.handleSetClosingAccounts)
 	mux.HandleFunc("GET /closing-accounts", s.handleGetClosingAccounts)
