@@ -21095,6 +21095,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /pii/erase/{id}/approve", s.handleApprovePIIErasure)
 	mux.HandleFunc("POST /pii/erase/{id}/reject", s.handleRejectPIIErasure)
 	mux.HandleFunc("GET /pii/erasures", s.handleListPIIErasures)
+	mux.HandleFunc("GET /pii/erasures/{id}", s.handleGetPIIErasure)
 	mux.HandleFunc("GET /events", s.handleOutboxEvents)
 	mux.HandleFunc("GET /events/stream", s.handleOutboxStream)
 	mux.HandleFunc("GET /events/stream/slow-drops", s.handleOutboxStreamSlowDrops)
@@ -21924,6 +21925,23 @@ func (s *server) handleRejectPIIErasure(w http.ResponseWriter, r *http.Request) 
 func (s *server) handleListPIIErasures(w http.ResponseWriter, r *http.Request) {
 	account, _ := s.resolveAccountRef(r, r.URL.Query().Get("account"))
 	writeJSON(w, http.StatusOK, map[string]any{"erasures": s.ledgerFor(r).ErasureRecords(account)})
+}
+
+// handleGetPIIErasure implements GET /pii/erasures/{id}: read back a
+// single erasure request by ID (LG-611), so the second reviewer can
+// inspect a pending request's account, fields and requester before
+// deciding, and terminal (approved/rejected) requests stay readable
+// for reviewer/reason verification. Purely read-only: it neither
+// executes an erasure nor writes an audit event. Unknown IDs return
+// 404 with the ErrErasureNotFound wording. Requires admin:audit via
+// the /pii/ prefix rule.
+func (s *server) handleGetPIIErasure(w http.ResponseWriter, r *http.Request) {
+	er, ok := s.ledgerFor(r).GetErasureRequest(r.PathValue("id"))
+	if !ok {
+		writePIIErasureError(w, ledger.ErrErasureNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"request": er})
 }
 
 // tenantCtxKey carries the resolved tenant ID through the request

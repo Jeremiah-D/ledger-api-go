@@ -13395,7 +13395,9 @@ Erasure is maker-checker: `POST /pii/erase` (`{"account","fields"}`,
 approve it via `POST /pii/erase/{id}/approve` — self-approval is
 rejected with `403` (the LG-126 dual-control convention). `POST
 /pii/erase/{id}/reject` terminally rejects. `GET
-/pii/erasures?account=` lists the tombstones.
+/pii/erasures?account=` lists the tombstones. `GET
+/pii/erasures/{id}` reads back a single request (pending or
+terminal) so the second reviewer can inspect it before deciding.
 
 - The erasable field set is a closed whitelist (`holder_name`,
   `memo`). Amounts, accounts, currencies, journal legs — the
