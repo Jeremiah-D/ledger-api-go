@@ -2518,7 +2518,16 @@ audit-chain link, version bump) audited as `writeoff_recovery`
 with the recovered total and the remaining written-off balance.
 Orthogonal to write-off above: that expenses an uncollectible
 receivable out of the books, this books cash back in after the
-fact.
+fact. The pool itself is readable over HTTP:
+`GET /accounts/{id}/write-off-recovery?currency=` (LG-616) returns
+`{account, currency, written_off_cents, recovered_cents,
+remaining_cents}` for one receivable account — the recovery cap's
+pre-check surface — with `?currency=` defaulting to the ledger
+default currency (case-insensitive). An account never written off
+in that currency reads back 200 with all three figures zero, not
+404: the totals are journal-derived, so an empty pool is a real
+answer. The read is purely read-only — it never writes off,
+recovers, or changes the recovery configuration.
 
 #### Client-money segregation (Go API: `MarkClientMoneyAccount` / `UnmarkClientMoneyAccount` / `SegregationReport`, LG-220)
 

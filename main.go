@@ -18862,6 +18862,68 @@ func (s *server) handleAccountBudget(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGetWriteOffRecoveryTotals implements
+// GET /accounts/{id}/write-off-recovery (LG-616): the bad-debt
+// write-off recovery pool readback for one receivable account —
+// how much was ever written off, how much of it has been
+// recovered, and how much remains recoverable, all read off the
+// journal by ledger.WriteOffRecoveryTotals so the figures always
+// agree with the books (the recovery cap's pre-check surface).
+// ?currency= defaults to the ledger default currency
+// (case-insensitive; the accessor's normalizeCurrency only accepts
+// uppercase three-letter codes, so the handler trims and
+// uppercases first — a malformed code is a 400). An account that
+// was never written off in that currency is a 200 with all three
+// figures zero, not a 404: the totals are journal-derived, so an
+// empty pool is a real answer, unlike the configured-budget read
+// above. The envelope is {account, currency, written_off_cents,
+// recovered_cents, remaining_cents}. Purely read-only: it never
+// writes off, recovers, or changes the recovery configuration
+// (WriteOff / RecoverWriteOff / RecoverWriteOffFor and
+// WriteOffRecoveryConfig stay on the Go API), books nothing, and
+// emits no audit event. The API-key scope gate needs read:ledger
+// for every GET, so this read is covered exactly like the other
+// account reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/accounts/receivable-acme/write-off-recovery
+//	curl -s 'localhost:8080/accounts/receivable-acme/write-off-recovery?currency=EUR'
+func (s *server) handleGetWriteOffRecoveryTotals(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account id required"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency == "" {
+		currency = ledger.DefaultCurrency
+	} else {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	writtenOff, recovered, remaining, err := s.ledgerFor(r).WriteOffRecoveryTotals(ledger.AccountID(id), currency)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":           id,
+		"currency":          currency,
+		"written_off_cents": writtenOff,
+		"recovered_cents":   recovered,
+		"remaining_cents":   remaining,
+	})
+}
+
 // velocityLimitJSON renders a ledger.VelocityLimit with the window as
 // a human-readable duration string.
 func velocityLimitJSON(lim ledger.VelocityLimit) map[string]any {
@@ -21298,6 +21360,9 @@ func (s *server) handler() http.Handler {
 	// LG-613: monthly spend budget usage readback for one account
 	// (see ledger.AccountBudget / ledger.MonthlySpend).
 	mux.HandleFunc("GET /accounts/{id}/budget", s.handleAccountBudget)
+	// LG-616: bad-debt write-off recovery pool totals readback for
+	// one receivable account (see ledger.WriteOffRecoveryTotals).
+	mux.HandleFunc("GET /accounts/{id}/write-off-recovery", s.handleGetWriteOffRecoveryTotals)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
 	mux.HandleFunc("GET /accounts/{id}/snapshot", s.handleSnapshot)
 	mux.HandleFunc("GET /accounts/{id}/merkle-proof", s.handleMerkleProof)
