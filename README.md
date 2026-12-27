@@ -3456,6 +3456,17 @@ would spend the full budget). The reconcile report's `budget_pace`
 section discloses every budget's pace without firing alerts (Reconcile is
 read-only; the explicit `BudgetPace` call is the alert entry point).
 
+`GET /accounts/{id}/budget` reads one account's budget usage back:
+`?currency=` defaults to the ledger default currency (case-insensitive,
+malformed code `400`) and `?month=YYYY-MM` to the current UTC month
+(malformed month `400`); an account with no budget in that currency is
+`404`. The response `{account, currency, month, budget_cents,
+spent_cents, remaining_cents}` counts spend reserved by pending
+dual-control reviews in `spent_cents`, and `remaining_cents` is
+unclamped (negative when a historical month's spend exceeds a
+since-lowered budget). The read is pure — it sets/clears nothing and
+fires no pace alert.
+
 ```bash
 LEDGER_MONTHLY_SPEND_BUDGETS="cust-123:USD:500000" ./ledger-api-go
 curl -s -X POST localhost:8080/entries \

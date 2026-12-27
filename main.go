@@ -18790,6 +18790,78 @@ func (s *server) handleVelocityLimitUsage(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// handleAccountBudget implements GET /accounts/{id}/budget (LG-613):
+// the monthly spend budget usage readback for one account, the budget
+// gate's counterpart to GET /velocity-limits/usage. ?currency=
+// defaults to the ledger default currency (case-insensitive; stored
+// codes are uppercase ISO 4217, and the AccountBudget/MonthlySpend
+// accessors do not normalize, so the handler trims and uppercases
+// first — a malformed code is a 400). ?month= defaults to the
+// current UTC month and must be strict YYYY-MM (a malformed month is
+// a 400). An account with no budget configured in that currency is a
+// 404, mirroring the velocity usage read. The envelope is
+// {account, currency, month, budget_cents, spent_cents,
+// remaining_cents}; spent includes spend reserved by pending
+// dual-control reviews (see ledger.MonthlySpend), and
+// remaining_cents is budget minus spent unclamped, so a month whose
+// reserved spend exceeds a since-lowered budget reports a negative
+// remainder rather than hiding the over-reservation. Purely
+// read-only: it never sets or clears a budget (SetAccountBudget /
+// ClearAccountBudget stay on the Go API and env assembly), triggers
+// no BudgetPace alert (that call emits an audit event), books
+// nothing, and emits no audit event. The API-key scope gate needs
+// read:ledger for every GET, so this read is covered exactly like
+// the other account reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/accounts/cust-123/budget
+//	curl -s 'localhost:8080/accounts/cust-123/budget?currency=EUR&month=2026-03'
+func (s *server) handleAccountBudget(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account id required"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency == "" {
+		currency = ledger.DefaultCurrency
+	} else {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	month := strings.TrimSpace(r.URL.Query().Get("month"))
+	if month == "" {
+		month = time.Now().UTC().Format("2006-01")
+	} else if parsed, err := time.Parse("2006-01", month); err != nil || parsed.Format("2006-01") != month {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid month: " + month})
+		return
+	}
+	l := s.ledgerFor(r)
+	budget, ok := l.AccountBudget(ledger.AccountID(id), currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no monthly spend budget configured for account"})
+		return
+	}
+	spent := l.MonthlySpend(ledger.AccountID(id), currency, month)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":         id,
+		"currency":        currency,
+		"month":           month,
+		"budget_cents":    budget,
+		"spent_cents":     spent,
+		"remaining_cents": budget - spent,
+	})
+}
+
 // velocityLimitJSON renders a ledger.VelocityLimit with the window as
 // a human-readable duration string.
 func velocityLimitJSON(lim ledger.VelocityLimit) map[string]any {
@@ -21147,6 +21219,9 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /events/stream/slow-drops", s.handleOutboxStreamSlowDrops)
 	mux.HandleFunc("GET /webhooks/deliveries", s.handleWebhookDeliveries)
 	mux.HandleFunc("GET /accounts/{id}/balance", s.handleBalance)
+	// LG-613: monthly spend budget usage readback for one account
+	// (see ledger.AccountBudget / ledger.MonthlySpend).
+	mux.HandleFunc("GET /accounts/{id}/budget", s.handleAccountBudget)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
 	mux.HandleFunc("GET /accounts/{id}/snapshot", s.handleSnapshot)
 	mux.HandleFunc("GET /accounts/{id}/merkle-proof", s.handleMerkleProof)
