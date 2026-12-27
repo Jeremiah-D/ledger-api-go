@@ -4809,6 +4809,49 @@ func (s *server) handleGetTermDeposit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, td)
 }
 
+// handleGetTermDepositInterestAccrued implements
+// GET /term-deposits/{id}/interest-accrued (LG-612): returns the
+// deposit's cumulative booked interest as
+// {"id": ..., "currency": ..., "interest_accrued_cents": ...}, the
+// journal-derived total of every term-interest/<id>/ row (see
+// ledger.TermDepositInterestAccrued) — already-booked interest only,
+// never a forecast of interest still to accrue. The deposit row is
+// checked first: the accessor reports zero for an unknown deposit,
+// indistinguishable from a known deposit with nothing booked yet, so
+// an unknown ID is 404 with handleGetTermDeposit's wording. Terminal
+// deposits (matured, withdrawn_early) stay readable — their booked
+// interest rows are kept, never clawed back. Purely read-only: no
+// accrual, no maturity sweep, no audit event, no metrics. The
+// API-key scope gate needs read:ledger for every GET, so this read is
+// covered exactly like GET /term-deposits/{id} (see
+// apiKeyRequiredScope). A rollover child ID contains '/', so it
+// cannot be addressed as a plain {id} path segment — the same
+// limitation as GET /term-deposits/{id}.
+//
+//	curl -s localhost:8080/term-deposits/td-1/interest-accrued
+func (s *server) handleGetTermDepositInterestAccrued(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "term deposit id required"})
+		return
+	}
+	l := s.ledgerFor(r)
+	td, ok := l.GetTermDeposit(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "term deposit not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":                     td.ID,
+		"currency":               td.Currency,
+		"interest_accrued_cents": l.TermDepositInterestAccrued(id),
+	})
+}
+
 // handleAccrueTermInterest implements POST /term-deposits/{id}/accrue:
 // books one day's interest on an active term deposit (see
 // ledger.AccrueTermInterest). The day defaults to today (UTC); pass
@@ -20857,6 +20900,9 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /term-deposits/sweep", s.handleSweepTermDeposits)
 	mux.HandleFunc("GET /term-deposits", s.handleListTermDeposits)
 	mux.HandleFunc("GET /term-deposits/{id}", s.handleGetTermDeposit)
+	// LG-612: cumulative booked-interest readback for one deposit
+	// (see ledger.TermDepositInterestAccrued).
+	mux.HandleFunc("GET /term-deposits/{id}/interest-accrued", s.handleGetTermDepositInterestAccrued)
 	mux.HandleFunc("POST /term-deposits/{id}/accrue", s.handleAccrueTermInterest)
 	mux.HandleFunc("POST /term-deposits/{id}/mature", s.handleMatureTermDeposit)
 	mux.HandleFunc("POST /term-deposits/{id}/withdraw", s.handleWithdrawTermDeposit)

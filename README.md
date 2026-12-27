@@ -4447,7 +4447,16 @@ in ID order as `{"term_deposits": [...]}` (empty is `[]`, never null);
 `?status=active|matured|withdrawn_early` and `?account=` each narrow
 the list and compose as an intersection — an unknown status is `400`
 naming the enum, an unknown account is an empty list, and the read
-never sweeps or matures anything.
+never sweeps or matures anything. `GET
+/term-deposits/{id}/interest-accrued` reads back one deposit's
+cumulative booked interest as `{"id", "currency",
+"interest_accrued_cents"}` — the journal-derived sum of its
+`term-interest/<id>/` rows (already-booked interest only, never a
+forecast), `0` before any accrual, `404` for an unknown deposit, and
+still readable after maturity or early withdrawal; the read itself
+books nothing. A rollover child ID contains `/`, so it cannot be
+addressed as a plain `{id}` path segment — the same limitation as
+`GET /term-deposits/{id}`.
 
 Two fail-closed rules: accruals require the interest-expense account
 (`LEDGER_TD_INTEREST_EXPENSE`, `500` on a misconfigured server), and a
