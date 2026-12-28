@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -805,25 +806,28 @@ func TestReviewSweeper(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	expiredCh := make(chan int, 4)
-	sw := StartReviewSweeper(ctx, l, 20*time.Millisecond, func(expired int) { expiredCh <- expired })
+	var callbacks atomic.Uint64
+	sw := StartReviewSweeper(ctx, l, 20*time.Millisecond, func(expired int) { callbacks.Add(1) })
 	if sw == nil {
 		t.Fatal("StartReviewSweeper returned nil for a positive interval")
 	}
 	defer sw.Stop()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	// Wait for the status flip, the sweeper's counter, and the
+	// callback together: GetTransferReview reports a lapsed pending
+	// review as expired by lazy expiry (copy-only) before the
+	// sweeper's next tick marks it, so the status alone can read
+	// expired while ExpiredTotal is still 0; and sweepOnce marks,
+	// then increments ExpiredTotal, then fires onSweep, so observing
+	// any prefix can race the steps after it.
+	waitFor(t, 3*time.Second, "sweeper to expire the review", func() bool {
 		rev, _ := l.GetTransferReview("tx-sw")
-		if rev.Status == ReviewStatusExpired {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("sweeper did not expire the review in time")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return rev.Status == ReviewStatusExpired && sw.ExpiredTotal() >= 1 && callbacks.Load() > 0
+	})
 	if got := sw.ExpiredTotal(); got < 1 {
 		t.Errorf("sweeper ExpiredTotal = %d, want >= 1", got)
+	}
+	if callbacks.Load() == 0 {
+		t.Error("onSweep was never called")
 	}
 	// A non-positive interval disables the sweeper.
 	if sw := StartReviewSweeper(ctx, l, 0, nil); sw != nil {
