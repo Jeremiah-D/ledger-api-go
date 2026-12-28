@@ -3763,7 +3763,15 @@ the queue. The queue is also readable over HTTP:
 `GET /positive-pay/exceptions` returns `{"exceptions": [...]}` sorted
 by account, then number (empty is `[]`), each row carrying the full
 presented check; `?status=pending|paid|returned` (anything else is
-400) and `?account=` filter and intersect. The read is pure — no
+400) and `?account=` filter and intersect.
+`GET /positive-pay/exceptions/{account}/{number}` reads back one
+exception by its composite key (check numbers are only unique
+within an account; both segments match exactly, leading zeros
+included) as `{"exception": {...}}`, so a pair from an alert or
+audit event can be confirmed directly — terminal `paid`/`returned`
+exceptions stay readable, while an unknown pair is 404, including
+a check that cleared normally and has no exception record (no
+exception is not a resolved exception). The read is pure — no
 adjudication, no audit event — and needs the default `read:ledger`
 scope like the other operator GETs. This module books no journal entries itself: the caller
 posts only cleared checks through the normal posting path. It is

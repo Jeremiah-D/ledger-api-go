@@ -6174,6 +6174,44 @@ func (s *server) handleListPositivePayExceptions(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, map[string]any{"exceptions": rows})
 }
 
+// handleGetPositivePayException implements GET
+// /positive-pay/exceptions/{account}/{number} (LG-621): read back
+// one exception by its composite key — check numbers are only
+// unique within an account — in a {"exception": {...}} envelope,
+// so an operator holding an (account, number) pair from an alert
+// or audit event can confirm that check's reason, adjudication
+// state, and full presented check directly instead of pulling the
+// whole queue and filtering client-side. Both path segments match
+// exactly: no trimming or normalization, and leading zeros are
+// significant ("001001" and "1001" are different checks). An
+// unknown pair is a 404 with the ErrPositivePayExceptionNotFound
+// wording — including a check that cleared normally and so has
+// no exception record at all (no exception is not the same as a
+// resolved exception; terminal paid and returned exceptions stay
+// readable). Pure read: it adjudicates and presents nothing,
+// exposes neither the issued-check register nor the stop list,
+// emits no audit event, and changes no state — pay/return stays
+// on the Go API (DecidePositivePayException). The presented
+// payee carries the same exposure as the LG-570 list rows. The
+// API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/positive-pay/exceptions/ops-checking/1002'
+func (s *server) handleGetPositivePayException(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	exc, ok := s.ledgerFor(r).GetPositivePayException(
+		ledger.AccountID(r.PathValue("account")), r.PathValue("number"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrPositivePayExceptionNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"exception": exc})
+}
+
 // handleListClearingBatches implements GET /clearing-batches
 // (LG-571): the net-settlement batch inventory sorted by batch ID,
 // so an operator can see every batch's held legs and — once
@@ -21426,6 +21464,9 @@ func (s *server) handler() http.Handler {
 	// stuck presented check with reason and adjudication state,
 	// read-only.
 	mux.HandleFunc("GET /positive-pay/exceptions", s.handleListPositivePayExceptions)
+	// LG-621: single positive-pay exception readback by composite
+	// account + check-number key, read-only.
+	mux.HandleFunc("GET /positive-pay/exceptions/{account}/{number}", s.handleGetPositivePayException)
 	// LG-571: clearing-batch inventory — every net-settlement
 	// batch with its held legs and settled entry IDs, read-only.
 	mux.HandleFunc("GET /clearing-batches", s.handleListClearingBatches)
