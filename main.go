@@ -18973,6 +18973,83 @@ func (s *server) handleGetFixedAsset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGetNostroMatch implements GET /nostro-accounts/{account}/match
+// (LG-618): the single-account readback for correspondent-bank
+// reconciliation — the registration (correspondent, kind) plus the
+// full bilateral match report (expected/actual/matched counts and
+// the three break kinds with aging) in one envelope. Until now the
+// only process-external surface was the aggregate nostro_breaks
+// section of POST /reconcile, which mixes every account's breaks
+// with no per-account counts and no registration, so operations
+// could not answer "why doesn't this correspondent account tie out"
+// without calling the Go API in-process. The optional
+// ?tolerance_cents= (non-negative integer) and ?window= (Go
+// duration, e.g. 72h) query parameters map onto
+// ledger.NostroMatchOptions; absent, they take the library defaults
+// (zero tolerance, the live statement match window). Invalid values
+// are a 400, fail-closed — never a silent fallback to the defaults,
+// which would report a different match than the operator asked for.
+// An unregistered account is a 404 carrying
+// ErrNostroNotRegistered's wording. Purely read-only: it never
+// registers an account or records expectations
+// (RegisterNostroAccount / RecordNostroExpectations stay on the Go
+// API), books nothing, and emits no audit event — MatchNostro is a
+// pure query. The API-key scope gate needs read:ledger for every
+// GET, so this read is covered exactly like the other reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/nostro-accounts/nostro-usd/match?tolerance_cents=100&window=72h'
+func (s *server) handleGetNostroMatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := r.PathValue("account")
+	if account == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "nostro account required"})
+		return
+	}
+	var opts ledger.NostroMatchOptions
+	q := r.URL.Query()
+	if _, ok := q["tolerance_cents"]; ok {
+		tolerance, err := strconv.ParseInt(q.Get("tolerance_cents"), 10, 64)
+		if err != nil || tolerance < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tolerance_cents must be a non-negative integer"})
+			return
+		}
+		opts.AmountToleranceCents = tolerance
+	}
+	if _, ok := q["window"]; ok {
+		window, err := time.ParseDuration(q.Get("window"))
+		if err != nil || window <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "window must be a positive Go duration (e.g. 72h)"})
+			return
+		}
+		opts.MatchWindow = window
+	}
+	l := s.ledgerFor(r)
+	registration, ok := l.GetNostroAccount(ledger.AccountID(account))
+	if !ok {
+		err := fmt.Errorf("%w: %q", ledger.ErrNostroNotRegistered, account)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	report, err := l.MatchNostro(ledger.AccountID(account), time.Now().UTC(), opts)
+	if err != nil {
+		if errors.Is(err, ledger.ErrNostroNotRegistered) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		log.Printf("ledger-api-go: GET /nostro-accounts/%s/match: %v", account, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "nostro match failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nostro_account": registration,
+		"match":          report,
+	})
+}
+
 // velocityLimitJSON renders a ledger.VelocityLimit with the window as
 // a human-readable duration string.
 func velocityLimitJSON(lim ledger.VelocityLimit) map[string]any {
@@ -21415,6 +21492,9 @@ func (s *server) handler() http.Handler {
 	// LG-617: single fixed-asset readback with accumulated and
 	// remaining depreciable base (see ledger.GetFixedAsset).
 	mux.HandleFunc("GET /fixed-assets/{id}", s.handleGetFixedAsset)
+	// LG-618: single nostro account registration plus bilateral
+	// match report readback (see ledger.MatchNostro).
+	mux.HandleFunc("GET /nostro-accounts/{account}/match", s.handleGetNostroMatch)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
 	mux.HandleFunc("GET /accounts/{id}/snapshot", s.handleSnapshot)
 	mux.HandleFunc("GET /accounts/{id}/merkle-proof", s.handleMerkleProof)

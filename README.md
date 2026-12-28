@@ -9816,7 +9816,7 @@ curl -s -X POST localhost:8080/camt054/import \
 `GET /metrics` counts imports as `ledger_camt054_imports_total`.
 Go: `ledger.ParseCAMT054` / `ledger.ImportCAMT054`.
 
-### Nostro/vostro correspondent reconciliation (Go: `ledger.MatchNostro`)
+### Nostro/vostro correspondent reconciliation (`GET /nostro-accounts/{account}/match`; Go: `ledger.MatchNostro`)
 
 The camt.053/camt.054 imports above match **customer** statements
 against the books; this matches **correspondent-bank** statements
@@ -9850,7 +9850,14 @@ account was the debit leg). The remainder is the break list:
 每条 break 按发生时间做账龄（`age_days` + `age_bucket`：
 `0-1d` / `2-7d` / `8-30d` / `>30d`）。`Reconcile` 报告聚合所有
 nostro 账户的 breaks 为 `nostro_breaks`（无 nostro 账户时该节缺省，
-报告形状不变）。匹配是纯查询：不 bump version、不记账、不写审计；
+报告形状不变）。One account's registration plus its full match
+report (expected/actual/matched counts and the three break kinds
+with aging) reads back over HTTP at
+`GET /nostro-accounts/{account}/match` — optional
+`?tolerance_cents=` (non-negative) and `?window=72h` tune the match,
+invalid values are a 400, an unregistered account a 404; registration
+and expectation recording stay on the Go API. 匹配是纯查询：不 bump
+version、不记账、不写审计；
 注册与期望录入各记一条哈希链审计事件（`nostro_account_registered`
 / `nostro_expectations_recorded`）。
 
