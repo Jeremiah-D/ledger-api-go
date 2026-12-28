@@ -18924,6 +18924,78 @@ func (s *server) handleGetWriteOffRecoveryTotals(w http.ResponseWriter, r *http.
 	})
 }
 
+// handleGetDunningStatus implements GET /accounts/{id}/dunning
+// (LG-620): the single-account collections readback — where one
+// customer's dunning position stands right now, without running
+// the full reconcile scan that discloses every escalated
+// position. The three states are kept distinct: no policy
+// configured for the (account, currency) is a 404 carrying
+// ErrDunningNotConfigured's wording; a configured policy with no
+// active escalation is a 200 with active:false, dunning:null,
+// and the configured thresholds echoed back; an escalated
+// position is a 200 with active:true and the full DunningState.
+// Escalation is one-way, so a paid-off account that was never
+// reset still reads active:true — the file closes only through
+// the explicit ResetDunning. ?currency= defaults to the ledger
+// default currency (case-insensitive; the accessors silently
+// return false for a malformed code, so the handler trims,
+// uppercases, and rejects a bad three-letter code with a 400
+// first — a typo must never read as "not configured"). Purely
+// read-only: it never runs the EscalateDunning scan (an overdue
+// account nobody has scanned yet still reads active:false),
+// never resets, and never sets or clears the policy
+// (SetDunningConfig / ClearDunningConfig / ResetDunning stay on
+// the Go API), books nothing, and emits no audit event. The
+// API-key scope gate needs read:ledger for every GET, so this
+// read is covered exactly like the other account reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/accounts/cust-123/dunning
+//	curl -s 'localhost:8080/accounts/cust-123/dunning?currency=EUR'
+func (s *server) handleGetDunningStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account id required"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if currency == "" {
+		currency = ledger.DefaultCurrency
+	} else {
+		valid := len(currency) == 3
+		for i := 0; valid && i < len(currency); i++ {
+			valid = currency[i] >= 'A' && currency[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+			return
+		}
+	}
+	l := s.ledgerFor(r)
+	cfg, ok := l.DunningConfigOf(ledger.AccountID(id), currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrDunningNotConfigured.Error()})
+		return
+	}
+	var dunning any
+	active := false
+	if st, found := l.DunningStatusOf(ledger.AccountID(id), currency); found {
+		active = true
+		dunning = st
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":  id,
+		"currency": currency,
+		"active":   active,
+		"config":   cfg,
+		"dunning":  dunning,
+	})
+}
+
 // handleGetFixedAsset implements GET /fixed-assets/{id} (LG-617):
 // the single-asset readback for the fixed-asset register — the
 // master record (account, cost, salvage, useful life, method)
@@ -21554,6 +21626,9 @@ func (s *server) handler() http.Handler {
 	// LG-616: bad-debt write-off recovery pool totals readback for
 	// one receivable account (see ledger.WriteOffRecoveryTotals).
 	mux.HandleFunc("GET /accounts/{id}/write-off-recovery", s.handleGetWriteOffRecoveryTotals)
+	// LG-620: single-account dunning/collections status readback
+	// (see ledger.DunningConfigOf / ledger.DunningStatusOf).
+	mux.HandleFunc("GET /accounts/{id}/dunning", s.handleGetDunningStatus)
 	// LG-617: single fixed-asset readback with accumulated and
 	// remaining depreciable base (see ledger.GetFixedAsset).
 	mux.HandleFunc("GET /fixed-assets/{id}", s.handleGetFixedAsset)

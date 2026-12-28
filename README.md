@@ -12135,6 +12135,18 @@ aging buckets.
 - **Disclosure**: the reconcile report lists every escalated position
   (`dunning_statuses`), and policies + states survive
   disaster-recovery snapshots like the other structural config.
+- **Single-account readback** (`GET /accounts/{id}/dunning`, LG-620):
+  one customer's collections position without the full reconcile
+  scan, as `{account, currency, active, config, dunning}`. The three
+  states stay distinct — no policy for the `(account, currency)` is
+  a 404, a configured policy with no escalation is `active: false`
+  with `dunning: null` and the thresholds echoed, and an escalated
+  position is `active: true` with the full state (level,
+  days past due, overdue cents). A paid-off account that was never
+  reset still reads `active: true` (one-way, above), and the GET
+  never runs the escalation scan — an overdue account nobody has
+  scanned yet reads `active: false`. `?currency=` defaults to USD;
+  setting/clearing the policy and `ResetDunning` stay on the Go API.
 
 ```go
 l.SetDunningConfig(ledger.DunningConfig{Account: "cust-123", Currency: "USD",
