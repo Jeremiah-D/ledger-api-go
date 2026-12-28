@@ -3071,7 +3071,7 @@ l.FtpPreview("bu-lending", "USD", 12, 1_200_000) // read-only price
 l.ChargeFtp("bu-lending", "USD", 12, 1_200_000, asof) // books 60000c: debit ftp-expense / credit treasury-pool
 ```
 
-### Fixed-asset depreciation (Go API: `RegisterFixedAsset` / `Depreciate` / `AccumulatedDepreciation`)
+### Fixed-asset depreciation (`GET /fixed-assets/{id}`; registration and booking on the Go API: `RegisterFixedAsset` / `Depreciate`)
 
 Systematic monthly amortization of capitalized assets — the complement
 of accruals (accruals pre-accrue expenses; depreciation amortizes
@@ -3105,7 +3105,13 @@ full `Post` gates, covered by `VerifyAccountingEquation` and
 `Reconcile`) with two deliberate exceptions, mirroring accruals: they
 never fire the journal rules engine and never enter dual-control review.
 The memo `depreciation:<method>` makes rows discoverable via
-`GET /entries?memo=depreciation:straight-line`. Reversing a month with
+`GET /entries?memo=depreciation:straight-line`. One asset's master record plus its
+accumulated depreciation and remaining depreciable base
+(cost − salvage − accumulated, exactly 0 once fully depreciated)
+reads back over HTTP at `GET /fixed-assets/{id}` (404 for an
+unregistered ID) — the month-end pre-check before booking or
+amending; registration, `Depreciate`, and the `AmendFixedAsset*`
+revisions stay on the Go API. Reversing a month with
 `ReverseEntry` nets against it in `AccumulatedDepreciation`, so the
 month can be corrected and re-run. The asset register is in-memory
 structural config — re-register assets after a disaster-recovery

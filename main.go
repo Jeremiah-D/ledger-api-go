@@ -18924,6 +18924,55 @@ func (s *server) handleGetWriteOffRecoveryTotals(w http.ResponseWriter, r *http.
 	})
 }
 
+// handleGetFixedAsset implements GET /fixed-assets/{id} (LG-617):
+// the single-asset readback for the fixed-asset register — the
+// master record (account, cost, salvage, useful life, method)
+// plus the journal-derived accumulated depreciation and the
+// remaining depreciable base (cost - salvage - accumulated,
+// derived in the handler, never stored and never clamped, so a
+// fully depreciated asset reads exactly 0). This is the pre-check
+// surface month-end operations need before Depreciate (which
+// silently books nothing once the base is exhausted) and before
+// the AmendFixedAsset* revisions (which reject a fully
+// depreciated asset). An unregistered ID is a 404 carrying
+// ErrFixedAssetNotFound's wording; asset IDs cannot contain '/'
+// (ErrInvalidAssetID at registration), so there is no malformed-ID
+// 400 branch. Purely read-only: it never registers, depreciates,
+// or amends (RegisterFixedAsset / Depreciate / AmendFixedAsset*
+// stay on the Go API), books nothing, and emits no audit event.
+// The API-key scope gate needs read:ledger for every GET, so this
+// read is covered exactly like the other reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fixed-assets/srv-001
+func (s *server) handleGetFixedAsset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "fixed asset id required"})
+		return
+	}
+	l := s.ledgerFor(r)
+	asset, err := l.GetFixedAsset(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	accumulated, err := l.AccumulatedDepreciation(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fixed_asset":                    asset,
+		"accumulated_depreciation_cents": accumulated,
+		"remaining_depreciable_cents":    asset.CostCents - asset.SalvageCents - accumulated,
+	})
+}
+
 // velocityLimitJSON renders a ledger.VelocityLimit with the window as
 // a human-readable duration string.
 func velocityLimitJSON(lim ledger.VelocityLimit) map[string]any {
@@ -21363,6 +21412,9 @@ func (s *server) handler() http.Handler {
 	// LG-616: bad-debt write-off recovery pool totals readback for
 	// one receivable account (see ledger.WriteOffRecoveryTotals).
 	mux.HandleFunc("GET /accounts/{id}/write-off-recovery", s.handleGetWriteOffRecoveryTotals)
+	// LG-617: single fixed-asset readback with accumulated and
+	// remaining depreciable base (see ledger.GetFixedAsset).
+	mux.HandleFunc("GET /fixed-assets/{id}", s.handleGetFixedAsset)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
 	mux.HandleFunc("GET /accounts/{id}/snapshot", s.handleSnapshot)
 	mux.HandleFunc("GET /accounts/{id}/merkle-proof", s.handleMerkleProof)
