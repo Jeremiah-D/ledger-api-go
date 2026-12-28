@@ -735,6 +735,13 @@ curl -s -X POST localhost:8080/transfers/tx-2026-007/reject \
   the structured audit chain, and `GET /metrics` exposes
   `ledger_multisig_submitted_total` / `ledger_multisig_approved_total` /
   `ledger_multisig_rejected_total` / `ledger_multisig_expired_total`.
+  `GET /multisig-operations/{id}` reads one operation back — amount,
+  payload, votes cast, expiry, and status from `pending` through
+  `executed` / `execute_failed` — with the transfer's
+  `travel_rule_originator_id` / `expected_payee_name` and the
+  payout's `idempotency_key` redacted on a deep copy (the payout
+  destination stays visible for approver verification); submission,
+  voting, and expiry sweeps stay on the Go API.
   Complements the named-vote quorum above: quorum trusts the
   caller-supplied approver identity, multisig verifies the key.
 

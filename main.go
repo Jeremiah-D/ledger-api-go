@@ -19050,6 +19050,71 @@ func (s *server) handleGetNostroMatch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGetMultisigOperation implements GET /multisig-operations/{id}
+// (LG-619): the single-operation readback for N-of-M approval —
+// amount, payee payload, votes cast so far, expiry, and status
+// (pending through executed / execute_failed) in one envelope.
+// Until now the only process-external surface was the four
+// aggregate counters on GET /metrics, so an approver could not see
+// what they were being asked to sign, nor a submitter whether an op
+// was still pending or had failed execution, without calling the Go
+// API in-process. Sensitive payload fields are redacted on a deep
+// copy before encoding: the transfer's travel_rule_originator_id
+// (originator address / document reference) and expected_payee_name,
+// and the payout's idempotency_key, never leave the process; the
+// payout destination stays visible so approvers can verify where
+// funds would go, matching GET /payouts/{id}. GetMultisigOperation
+// returns a shallow copy whose payload pointers are shared with the
+// registry, so the handler copies the payload structs before
+// clearing fields and never mutates stored state. An unknown ID is
+// a 404 carrying ErrMultisigOpNotFound's wording; terminal states
+// (rejected / expired / executed / execute_failed) read back the
+// same way. Purely read-only: it never submits, votes, or sweeps
+// expiry (SubmitMultisigOperation / VoteMultisig /
+// ExpireMultisigOperations stay on the Go API — an op past its
+// expiry that no sweep has visited reads back honestly as pending
+// with its expires_at), books nothing, and emits no audit event.
+// The API-key scope gate needs read:ledger for every GET, so this
+// read is covered exactly like the other reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/multisig-operations/op-001
+func (s *server) handleGetMultisigOperation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "multisig operation id required"})
+		return
+	}
+	l := s.ledgerFor(r)
+	op, ok := l.GetMultisigOperation(id)
+	if !ok {
+		err := fmt.Errorf("%w: %q", ledger.ErrMultisigOpNotFound, id)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if op.Votes == nil {
+		op.Votes = []ledger.MultisigVote{}
+	}
+	if op.Transfer != nil {
+		transfer := *op.Transfer
+		transfer.TravelRuleOriginatorID = ""
+		transfer.ExpectedPayeeName = ""
+		op.Transfer = &transfer
+	}
+	if op.Payout != nil {
+		payout := *op.Payout
+		payout.IdempotencyKey = ""
+		op.Payout = &payout
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"multisig_operation": op,
+	})
+}
+
 // velocityLimitJSON renders a ledger.VelocityLimit with the window as
 // a human-readable duration string.
 func velocityLimitJSON(lim ledger.VelocityLimit) map[string]any {
@@ -21495,6 +21560,9 @@ func (s *server) handler() http.Handler {
 	// LG-618: single nostro account registration plus bilateral
 	// match report readback (see ledger.MatchNostro).
 	mux.HandleFunc("GET /nostro-accounts/{account}/match", s.handleGetNostroMatch)
+	// LG-619: single multisig operation readback with redacted
+	// payload (see ledger.GetMultisigOperation).
+	mux.HandleFunc("GET /multisig-operations/{id}", s.handleGetMultisigOperation)
 	mux.HandleFunc("GET /accounts/{id}/entries", s.handleListAccountEntries)
 	mux.HandleFunc("GET /accounts/{id}/snapshot", s.handleSnapshot)
 	mux.HandleFunc("GET /accounts/{id}/merkle-proof", s.handleMerkleProof)
