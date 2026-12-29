@@ -7269,6 +7269,20 @@ different notification 422; fail-closed refusals park in the
 repair queue and the error body carries the repair record ID.
 `GET /metrics` counts applies as `ledger_camt057_applies_total`.
 
+One registered notice reads back by MsgId:
+`GET /expected-receipts/{msg_id}` (LG-623, read-only) returns the
+current record in an `{"expected_receipt": {...}}` envelope —
+account, amount, expected value date, debtor, and items exactly
+as registered — so an operator can confirm after the fact
+whether the notice still stands or was withdrawn, with the
+`cancelled` / `cancel_msg_id` / `cancel_reason` fields when it
+was; a cancelled receipt no longer counts in intraday
+liquidity's `notified_inflow_cents`. The registry is shared, so
+notices registered through the MT210 inbound route
+(`POST /exports/mt210/apply`) read back on the same route. The
+MsgId matches exactly (case preserved); a blank MsgId is 400 and
+an unknown one 404 (`expected receipt not found`).
+
 A camt.057 notice can be withdrawn with its cancellation advice:
 `GET /exports/camt058?schedule_id=<id>&servicing_bic=<bic>&reason=<text>`
 renders the next run as a camt.058.001.08

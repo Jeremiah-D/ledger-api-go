@@ -14955,6 +14955,48 @@ func (s *server) handleCamt055Apply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res.Cancellation)
 }
 
+// handleGetExpectedReceipt implements
+// GET /expected-receipts/{msg_id} (LG-623): read back one
+// registered notification to receive in an
+// {"expected_receipt": {...}} envelope, so an operator holding a
+// MsgId can confirm its current state out of process — in
+// particular whether a later camt.058 advice (LG-421) or MT292
+// request (LG-452) withdrew it, with the cancel_msg_id and
+// cancel_reason — instead of relying on the apply-time snapshot.
+// The registry is written by both inbound channels (camt.057,
+// LG-420, and MT210, LG-448), so the route names the resource,
+// not either export. The msg_id matches exactly after trimming
+// surrounding whitespace: case is preserved, never normalized. A
+// blank msg_id is a 400 and an unknown one a 404. Cancelled
+// receipts stay readable with their cancellation fields; a
+// cancelled receipt no longer counts in intraday liquidity's
+// notified_inflow_cents. Items and debtor are returned exactly
+// as registered, the same exposure as the apply response. Pure
+// read: it registers and cancels nothing, emits no audit event,
+// and changes no state or liquidity figure. The API-key scope
+// gate needs read:ledger for every GET, so the readback is
+// covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/expected-receipts/msg-http-1'
+func (s *server) handleGetExpectedReceipt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	msgID := strings.TrimSpace(r.PathValue("msg_id"))
+	if msgID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "msg_id is required"})
+		return
+	}
+	receipt, ok := s.ledgerFor(r).GetExpectedReceipt(msgID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "expected receipt not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"expected_receipt": receipt})
+}
+
 // handleCamt057Apply implements POST /exports/camt057/apply (LG-420):
 // applies a counterparty's ISO 20022 camt.057.001.07 notification to
 // receive to the ledger — the inbound half of the camt.057 lifecycle,
@@ -21831,6 +21873,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /exports/camt026/apply", s.handleCamt026Apply)
 	mux.HandleFunc("POST /exports/camt026", s.handleCamt026Export)
 	mux.HandleFunc("POST /exports/camt055/apply", s.handleCamt055Apply)
+	mux.HandleFunc("GET /expected-receipts/{msg_id}", s.handleGetExpectedReceipt)
 	mux.HandleFunc("POST /exports/camt057/apply", s.handleCamt057Apply)
 	mux.HandleFunc("POST /exports/camt058/apply", s.handleCamt058Apply)
 	mux.HandleFunc("POST /exports/pain013/apply", s.handlePain013Apply)
