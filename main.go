@@ -6212,6 +6212,44 @@ func (s *server) handleGetPositivePayException(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, map[string]any{"exception": exc})
 }
 
+// handleGetCSVBatch implements GET /csv-batches/{batch_id}
+// (LG-622): read back one staged CSV payment batch in a
+// {"csv_batch": {...}} envelope, so an operator holding a batch_id
+// from an import report can review the staged rows (file order,
+// amounts, IBAN/BIC) before approval and confirm the receipt and
+// approved_at afterwards, without process-internal access. The
+// batch_id matches exactly after trimming surrounding whitespace:
+// the csvimport- prefix and case are preserved, never normalized.
+// A blank batch_id is a 400 and an unknown one a 404 with the
+// ErrCSVBatchNotFound wording. Both pending_review and approved
+// batches stay readable. Bad rows are not part of the batch and
+// are never spliced in here — they live in the repair queue
+// (GET /repairs/{id}, LG-602). Pure read: it imports and approves
+// nothing, emits no audit event, and changes no state; importing
+// and approving stay on the Go API (ImportPaymentCSV /
+// ApproveCSVBatch). The API-key scope gate needs read:ledger for
+// every GET, so the readback is covered exactly like the other
+// operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/csv-batches/csvimport-0123456789abcdef'
+func (s *server) handleGetCSVBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	batchID := strings.TrimSpace(r.PathValue("batch_id"))
+	if batchID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "batch_id is required"})
+		return
+	}
+	batch, ok := s.ledgerFor(r).GetCSVBatch(batchID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrCSVBatchNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"csv_batch": batch})
+}
+
 // handleListClearingBatches implements GET /clearing-batches
 // (LG-571): the net-settlement batch inventory sorted by batch ID,
 // so an operator can see every batch's held legs and — once
@@ -21470,6 +21508,9 @@ func (s *server) handler() http.Handler {
 	// LG-571: clearing-batch inventory — every net-settlement
 	// batch with its held legs and settled entry IDs, read-only.
 	mux.HandleFunc("GET /clearing-batches", s.handleListClearingBatches)
+	// LG-622: single CSV payment batch readback by batch_id,
+	// read-only.
+	mux.HandleFunc("GET /csv-batches/{batch_id}", s.handleGetCSVBatch)
 	// LG-572: installment-plan inventory — every plan with its
 	// lifecycle state and posted-period progress, read-only.
 	mux.HandleFunc("GET /installment-plans", s.handleListInstallmentPlans)

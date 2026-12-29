@@ -7852,6 +7852,12 @@ pain.013.001.07（`CdtrPmtActvtnReq`）——FedNow/RTP 的收款
 - 文件幂等：同一文件字节的 SHA-256 重导入返回原报告（`Duplicate`），
   不重复入批、不重复进 repair queue；批次批准同样幂等（批次号即
   `PostBatchTransfer` 幂等键），重批返回原收据。
+- 单批读回：`GET /csv-batches/{batch_id}`（LG-622，只读）按
+  `batch_id` 精确匹配返回 `{"csv_batch": {...}}` 信封——批准前可逐行
+  复核暂存行（文件行序、金额 cents、IBAN/BIC），批准后可核对
+  `receipt` 与 `approved_at`；未知 id `404`、空白 id `400`。坏行不在
+  批次内、不随单查返回，坏行经 `GET /repairs/{id}`（LG-602）查其
+  repair 记录。导入与批准仍走 Go API，不经 HTTP。
 - 与 LG-160 正交（LG-160 是程序化批量 API，本项是文件通道）；与 OFX
   导入正交（OFX 是银行对账单格式，本项是企业付款文件）。大额行若
   命中付款方复核阈值，仍按 LG-42 挂 pending-review，再走 LG-149 批
