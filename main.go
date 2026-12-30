@@ -6533,6 +6533,50 @@ func (s *server) handleListFXForwards(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"forwards": rows})
 }
 
+// handleGetFXForward implements GET /fx-forwards/{id}
+// (LG-627): read back one FX forward contract in an
+// {"fx_forward": {...}} envelope, so an operator holding a
+// contract ID can confirm its pair, locked rate, notional,
+// value date, roll lineage, and current lifecycle state
+// without scanning the LG-575 inventory. The id matches
+// exactly after trimming surrounding whitespace: case is
+// preserved, never normalized. A blank id is a 400 and an
+// unknown one a 404 ("ledger: FX forward contract not
+// found", the ErrForwardNotFound wording).
+//
+// This read is NOT pure, unlike the LG-575 list: it goes
+// through Ledger.Forward(id), whose lazy expiry runs first,
+// so a booked contract past its settlement grace period
+// reads as cancelled (reason "expired") here — and that
+// expiry transition is persisted, exactly as an
+// ExpireForwards sweep would persist it — even though the
+// list still showed it booked moments earlier. That makes
+// this endpoint the only HTTP path that shows a contract's
+// true current state; booking, settlement, cancellation,
+// rollover, and mark-to-market valuation stay on the Go
+// API. The API-key scope gate needs read:ledger for every
+// GET, so the readback is covered exactly like the other
+// operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/fx-forwards/fwd-2026-001'
+func (s *server) handleGetFXForward(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	fwd, ok := s.ledgerFor(r).Forward(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrForwardNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fx_forward": fwd})
+}
+
 // handleListFtpCurves implements GET /ftp-curves (LG-576):
 // every configured funds-transfer-pricing rate curve sorted by
 // currency, so an operator can inventory the internal funding
@@ -21713,6 +21757,9 @@ func (s *server) handler() http.Handler {
 	// LG-575: FX forward book inventory — every contract with
 	// its pair, locked rate, and value date, read-only.
 	mux.HandleFunc("GET /fx-forwards", s.handleListFXForwards)
+	// LG-627: single FX forward readback by contract ID;
+	// lazy expiry may persist a lapse (see handler).
+	mux.HandleFunc("GET /fx-forwards/{id}", s.handleGetFXForward)
 	// LG-576: FTP curve inventory — every configured internal
 	// funding rate curve with its version, read-only.
 	mux.HandleFunc("GET /ftp-curves", s.handleListFtpCurves)

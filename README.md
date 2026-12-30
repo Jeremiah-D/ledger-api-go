@@ -5825,6 +5825,15 @@ with `?status=` (`booked`/`settled`/`cancelled`) and
 that never runs the `ExpireForwards` sweep or the
 single-contract lazy expiry — booking, settlement,
 cancellation, and rollover stay on the Go API.
+`GET /fx-forwards/{id}` (LG-627) reads back one contract
+in a `{"fx_forward": {...}}` envelope (blank id 400,
+unknown id 404). Unlike the list, this read is not pure:
+it runs the single-contract lazy expiry, so a booked
+contract past its settlement grace period reads as
+`cancelled` (reason `"expired"`) and that lapse is
+persisted, exactly as a sweep would persist it — it is
+the only HTTP path that shows a contract's true current
+state.
 
 A **forward** books a bilateral rate agreement: convert
 `notional_cents` of `from_currency` into `to_currency` for
