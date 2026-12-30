@@ -12469,7 +12469,12 @@ lists every batch in full (legs, status, settled `entry_ids`),
 sorted by ID, with `?status=` (`open`/`settled`/`cancelled`) and
 `?currency=` (any leg in that currency) filters intersecting;
 it is a pure read — opening, settling, and cancelling stay on
-the Go API. Like netting
+the Go API. `GET /clearing-batches/{id}` reads back one batch
+(full legs, status, settled `entry_ids`) in a
+`{"clearing_batch": {...}}` envelope for an operator holding a
+batch ID from an audit event or the reconciliation summary;
+unknown IDs are 404 and the read is pure (no settle, no cancel,
+no audit event). Like netting
 sessions, batches are in-memory only and do not round-trip through
 disaster-recovery snapshots — the journaled net rows do.
 

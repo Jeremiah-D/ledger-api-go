@@ -6374,6 +6374,43 @@ func (s *server) handleListClearingBatches(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"clearing_batches": rows})
 }
 
+// handleGetClearingBatch implements GET /clearing-batches/{id}
+// (LG-628): read back one net-settlement batch in a
+// {"clearing_batch": {...}} envelope, so an operator holding a
+// batch ID — from an audit event or the reconciliation report's
+// ClearingBatchSummary, which carries only id/status/leg count/
+// currencies — can confirm its full legs and, once settled, the
+// journaled entry IDs without pulling the LG-571 inventory with
+// every batch's legs. The id matches exactly after trimming
+// surrounding whitespace: case is preserved, never normalized.
+// A blank id is a 400 and an unknown one a 404 ("ledger:
+// clearing batch not found", the ErrClearingBatchNotFound
+// wording). Pure read: no settle, no cancel, no audit event, no
+// state change (there is no lazy expiry on this surface) — the
+// lifecycle stays on the Go API (Open/Settle/CancelClearingBatch).
+// The API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/clearing-batches/payouts-2026-10-19'
+func (s *server) handleGetClearingBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	batch, ok := s.ledgerFor(r).ClearingBatch(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrClearingBatchNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clearing_batch": batch})
+}
+
 // handleListInstallmentPlans implements GET /installment-plans
 // (LG-572): the installment-plan inventory sorted by plan ID, so
 // an operator can see every plan's lifecycle state and collection
@@ -21745,6 +21782,9 @@ func (s *server) handler() http.Handler {
 	// LG-571: clearing-batch inventory — every net-settlement
 	// batch with its held legs and settled entry IDs, read-only.
 	mux.HandleFunc("GET /clearing-batches", s.handleListClearingBatches)
+	// LG-628: single clearing-batch readback by batch ID,
+	// read-only.
+	mux.HandleFunc("GET /clearing-batches/{id}", s.handleGetClearingBatch)
 	// LG-622: single CSV payment batch readback by batch_id,
 	// read-only.
 	mux.HandleFunc("GET /csv-batches/{batch_id}", s.handleGetCSVBatch)
