@@ -5770,6 +5770,43 @@ func (s *server) handleGetCollateralCoverage(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+// handleGetCollateralPosition implements
+// GET /collateral/{account}/{asset} (LG-625): read back one pledged
+// position in a {"collateral": {...}} envelope, so an operator
+// holding an (account, asset) pair can confirm its quantity, unit
+// value, and current haircut without scanning the LG-564 inventory
+// or pulling the LG-565 coverage rollup. Both segments match
+// exactly after trimming surrounding whitespace: case is preserved,
+// never normalized. A blank segment is a 400 and an unpledged pair
+// a 404. The literal "coverage" segment keeps resolving to
+// GET /collateral/{account}/coverage (LG-565): the mux prefers the
+// literal segment over the {asset} wildcard, so an asset literally
+// named "coverage" is not reachable through this read. Pure read:
+// it pledges and releases nothing, revises no haircut, emits no
+// audit event, and bumps no version. The API-key scope gate needs
+// read:ledger for every GET, so the readback is covered exactly
+// like the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/collateral/trader/bond-2028
+func (s *server) handleGetCollateralPosition(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.PathValue("account"))
+	asset := strings.TrimSpace(r.PathValue("asset"))
+	if account == "" || asset == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account and asset required"})
+		return
+	}
+	pledge, ok := s.ledgerFor(r).GetCollateral(ledger.AccountID(account), asset)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "collateral position not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collateral": pledge})
+}
+
 // handleExpirePayouts implements POST /payouts/expire (LG-213): the
 // operator-facing sweep that moves every approved payout instruction
 // past its opt-in ExpiresAt into the expired terminal status and
@@ -21561,6 +21598,10 @@ func (s *server) handler() http.Handler {
 	// against the requirement, margin-call distance without
 	// recording one.
 	mux.HandleFunc("GET /collateral/{account}/coverage", s.handleGetCollateralCoverage)
+	// LG-625: single pledged position readback by (account, asset),
+	// read-only. The literal coverage segment above outranks the
+	// {asset} wildcard, so the coverage read is never swallowed.
+	mux.HandleFunc("GET /collateral/{account}/{asset}", s.handleGetCollateralPosition)
 	mux.HandleFunc("GET /credit-lines", s.handleGetCreditLine)
 	// LG-566: credit-line book inventory — every granted line with
 	// live utilization, so the book can be audited without guessing

@@ -5502,7 +5502,12 @@ requiredBps}`（告警惯例：返回结构体，不另设通道），同时记
 "coverage_bps", "min_coverage_bps", "margin_call"}`，无提用时
 `coverage_bps` 为 `-1`；`margin_call` 由读值纯算，不调会落
 `collateral_margin_call` 审计的 `CheckMarginCall`，纯只读不触发
-不记录 margin call；该币种无覆盖率要求含未知账户返 `404`）；`POST
+不记录 margin call；该币种无覆盖率要求含未知账户返 `404`）；`GET
+/collateral/{account}/{asset}` 单条回读一个质押头寸（信封
+`{"collateral": {...}}`，含 quantity、unit_value_cents 与当前
+haircut_bps；两段 TrimSpace 后任一为空返 `400`，未质押返 `404`；
+字面段 `coverage` 仍归上面的覆盖率路由，名为 `coverage` 的资产
+不经此读；纯只读不落审计、不 bump version）；`POST
 /collateral/{account}/{asset}/haircut` 修订折扣率（body
 `{"haircut_bps": N}`；未知质押 `404`，折扣越界 `422`；返回修订后质押
 与触发的 margin call）。
