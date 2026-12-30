@@ -3558,7 +3558,13 @@ rules whose source account matches exactly (an unknown source
 returns an empty list, not a 404). The read is pure: it never
 triggers `AllocateCost`, writes no audit event, and bumps no
 version; rule registration and allocation themselves stay on the
-Go API above.
+Go API above. A single rule can be read back by ID with
+`GET /allocation-rules/{id}`: the envelope is
+`{"allocation_rule": {...}}` with the rule's source, description,
+and full targets; the ID matches exactly after trimming
+surrounding whitespace, a blank ID is a `400`, and an unknown ID
+is a `404`. That read is pure too — no allocation, audit event, or
+version bump.
 
 ### Sanctions/denylist screening (`POST /denylist`)
 

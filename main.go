@@ -6065,6 +6065,38 @@ func (s *server) handleListAllocationRules(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// handleGetAllocationRule implements GET /allocation-rules/{id}
+// (LG-624): read back one registered cost allocation rule in an
+// {"allocation_rule": {...}} envelope, so an operator holding a
+// rule ID can confirm its current source, description, and target
+// weights without scanning the LG-568 inventory. The id matches
+// exactly after trimming surrounding whitespace: case is
+// preserved, never normalized. A blank id is a 400 and an unknown
+// one a 404. Pure read: it registers and deletes nothing, triggers
+// no AllocateCost, emits no audit event, and bumps no version.
+// The API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/allocation-rules/platform-fee'
+func (s *server) handleGetAllocationRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	rule, ok := s.ledgerFor(r).GetAllocationRule(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "allocation rule not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"allocation_rule": rule})
+}
+
 // handleListAutoSweepRules implements GET /autosweep/rules
 // (LG-569): every registered auto-sweep rule sorted by ID with its
 // last firing time, so an operator can inventory the treasury
@@ -21537,6 +21569,8 @@ func (s *server) handler() http.Handler {
 	// LG-568: allocation rule inventory — every registered
 	// month-end split rule with its targets, read-only.
 	mux.HandleFunc("GET /allocation-rules", s.handleListAllocationRules)
+	// LG-624: single allocation rule readback by ID, read-only.
+	mux.HandleFunc("GET /allocation-rules/{id}", s.handleGetAllocationRule)
 	// LG-569: auto-sweep rule inventory — every registered
 	// treasury sweep rule with its last firing time, read-only.
 	mux.HandleFunc("GET /autosweep/rules", s.handleListAutoSweepRules)
