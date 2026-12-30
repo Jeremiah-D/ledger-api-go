@@ -11454,6 +11454,19 @@ curl -s -X POST localhost:8080/compliance/large-tx-reports \
   composes with `?status=`/`?account=`/`?currency=`/`?direction=`
   as the same intersection, `total` counting the intersection —
   the per-day retrieval a regulator inquiry asks for.
+- `GET /compliance/large-tx-reports/{account}/{day}/{currency}/{direction}`
+  reads back one stored report by its four-part key as a
+  `{"large_tx_report": {...}}` envelope — status, amount, and, once
+  filed, `filed_at` and `content_hash` — without scanning the list.
+  It is read-only (no audit event, no version bump). A blank segment,
+  a non-canonical or impossible `day`, a `currency` that is not three
+  letters after upper-case normalization (a lowercase code reads the
+  same report), or a `direction` other than `inflow`/`outflow` is
+  `400`; a well-formed key with no stored report — never generated,
+  or already pruned by the retention sweep — is `404`. An account
+  containing `/` cannot be addressed through this path (the same
+  limit as the other single-record reads); the list's `?account=`
+  filter still reaches it.
 
 ### Suspicious-activity report drafts (SAR/STR)
 

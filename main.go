@@ -20679,6 +20679,77 @@ func (s *server) handleFileLargeTxReport(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, rep)
 }
 
+// handleGetLargeTxReport implements
+// GET /compliance/large-tx-reports/{account}/{day}/{currency}/{direction}
+// (LG-626): read back one stored large-transaction (CTR) report by
+// its four-part key in a {"large_tx_report": {...}} envelope, so a
+// compliance officer holding the key can confirm its status, amount,
+// and — once filed — its content hash and filing instant without
+// scanning the LG-526 list. Every segment is validated before the
+// ledger accessor is called, because GetLargeTxReport answers a
+// bare false for a blank account, a malformed day, and a bad
+// currency alike, which would dress caller error up as a 404: a
+// blank (whitespace-only) segment is a 400, the day must be a
+// canonical YYYY-MM-DD calendar day, the currency is trimmed and
+// upper-case normalized then must be exactly three letters (so a
+// lowercase code reads the same report; a blank one is refused
+// here rather than defaulted the way the ledger's normalizeCurrency
+// defaults an empty code), and the direction must be exactly
+// inflow or outflow. A well-formed key with no stored report —
+// never generated, or already dropped by the retention sweep — is
+// a 404. An account containing '/' cannot be addressed through
+// this path (the same limit as the other single-record reads);
+// the list's ?account= filter still reaches it. Pure read: it
+// generates and files nothing, emits no audit event, and bumps no
+// version. The API-key scope gate needs read:ledger for every
+// GET, so the readback is covered exactly like the other operator
+// reads (see apiKeyRequiredScope). The POST .../file route is a
+// single literal segment, so it never collides with this
+// four-segment read.
+//
+//	curl -s localhost:8080/compliance/large-tx-reports/A/2026-10-15/USD/inflow
+func (s *server) handleGetLargeTxReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.PathValue("account"))
+	day := strings.TrimSpace(r.PathValue("day"))
+	currency := strings.TrimSpace(r.PathValue("currency"))
+	direction := strings.TrimSpace(r.PathValue("direction"))
+	if account == "" || day == "" || currency == "" || direction == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account, day, currency and direction required"})
+		return
+	}
+	if parsed, err := time.Parse("2006-01-02", day); err != nil || parsed.Format("2006-01-02") != day {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid day: want YYYY-MM-DD"})
+		return
+	}
+	currency = strings.ToUpper(currency)
+	validCurrency := len(currency) == 3
+	for i := 0; validCurrency && i < len(currency); i++ {
+		if currency[i] < 'A' || currency[i] > 'Z' {
+			validCurrency = false
+		}
+	}
+	if !validCurrency {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency: want a three-letter code"})
+		return
+	}
+	switch ledger.LargeTxDirection(direction) {
+	case ledger.LargeTxInflow, ledger.LargeTxOutflow:
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid direction: want inflow or outflow"})
+		return
+	}
+	rep, ok := s.ledgerFor(r).GetLargeTxReport(ledger.AccountID(account), day, currency, ledger.LargeTxDirection(direction))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "large-transaction report not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"large_tx_report": rep})
+}
+
 // sarDraftRequest is the body of POST /compliance/sar/draft. Since/Until
 // are RFC3339 timestamps bounding the drafting window (max 31 days).
 type sarDraftRequest struct {
@@ -21514,6 +21585,11 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /compliance/large-tx-reports", s.handleLargeTxReports)
 	mux.HandleFunc("GET /compliance/large-tx-reports", s.handleListLargeTxReports)
 	mux.HandleFunc("POST /compliance/large-tx-reports/file", s.handleFileLargeTxReport)
+	// LG-626: single large-transaction report readback by its
+	// four-part (account, day, currency, direction) key, read-only.
+	// The literal file segment above is one segment, so it never
+	// collides with this four-segment pattern.
+	mux.HandleFunc("GET /compliance/large-tx-reports/{account}/{day}/{currency}/{direction}", s.handleGetLargeTxReport)
 	mux.HandleFunc("POST /compliance/sar/draft", s.handleDraftSAR)
 	mux.HandleFunc("POST /compliance/sar/{id}/file", s.handleFileSAR)
 	mux.HandleFunc("GET /compliance/sar/{id}", s.handleGetSAR)
