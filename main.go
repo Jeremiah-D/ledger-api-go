@@ -6597,6 +6597,45 @@ func (s *server) handleListFXLimitOrders(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"limit_orders": rows})
 }
 
+// handleGetFXLimitOrder implements GET /fx-limit-orders/{id}
+// (LG-632): read back one FX limit order in a
+// {"limit_order": {...}} envelope, so treasury or servicing
+// holding an order ID can confirm its terms, lifecycle state,
+// filled_cents/fill_count progress, and last_error without
+// pulling the LG-574 book with every account's orders. The id
+// matches exactly after trimming surrounding whitespace: case
+// is preserved, never normalized. A blank id is a 400 and an
+// unknown one a 404 ("ledger: FX limit order not found", the
+// ErrLimitOrderNotFound wording). Pure read: it never runs the
+// MatchLimitOrders sweep (matching or expiry — a pending order
+// past its expiry still reads pending until a sweep retires
+// it, exactly as the list handler promises), emits no audit
+// event, bumps no metric, and changes no state. Placement,
+// cancellation, and matching stay on the Go API
+// (PlaceLimitOrder, CancelLimitOrder, MatchLimitOrders). The
+// API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/fx-limit-orders/lo-payroll-eur'
+func (s *server) handleGetFXLimitOrder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	order, ok := s.ledgerFor(r).LimitOrder(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrLimitOrderNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"limit_order": order})
+}
+
 // handleListFXForwards implements GET /fx-forwards (LG-575):
 // the FX forward book sorted by contract ID, so an operator
 // can see every booked, settled, and cancelled contract — its
@@ -21916,6 +21955,9 @@ func (s *server) handler() http.Handler {
 	// LG-574: FX limit-order book inventory — every order with
 	// its pair, limit price, and fill progress, read-only.
 	mux.HandleFunc("GET /fx-limit-orders", s.handleListFXLimitOrders)
+	// LG-632: single FX limit-order readback by order ID,
+	// read-only, never runs the matching/expiry sweep.
+	mux.HandleFunc("GET /fx-limit-orders/{id}", s.handleGetFXLimitOrder)
 	// LG-575: FX forward book inventory — every contract with
 	// its pair, locked rate, and value date, read-only.
 	mux.HandleFunc("GET /fx-forwards", s.handleListFXForwards)

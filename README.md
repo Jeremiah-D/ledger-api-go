@@ -5820,6 +5820,11 @@ included) in a `{"limit_orders": [...]}` envelope, with
 `?from_currency=` filters intersecting; it is a pure read that
 never runs the `MatchLimitOrders` sweep — placement,
 cancellation, and matching stay on the Go API.
+`GET /fx-limit-orders/{id}` (LG-632) reads back one order
+in a `{"limit_order": {...}}` envelope (blank id 400,
+unknown id 404); it is likewise a pure read that never
+matches or expires the order — a pending order past its
+expiry still reads `pending` until a sweep retires it.
 
 ```go
 l.PlaceLimitOrder(ledger.LimitOrder{
