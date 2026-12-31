@@ -19960,6 +19960,48 @@ func (s *server) handleListExpenseMovements(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"expense_movements": movements})
 }
 
+// handleGetExpense implements GET /expenses/{id} (LG-633):
+// read back one expense claim in an {"expense": {...}}
+// envelope, so finance or the employee holding a claim number
+// can confirm its amount_cents/currency/category, lifecycle
+// status, approver, and reimbursement entry_id without
+// reconstructing the claim from the LG-595 movement log,
+// which carries only kind/status/actor rows. The id matches
+// exactly after trimming surrounding whitespace: case is
+// preserved, never normalized. A blank id is a 400 and an
+// unknown one a 404 ("ledger: expense not found", the
+// ErrExpenseNotFound wording) — unlike the movement list,
+// where an unknown claim is an empty list, the single read
+// distinguishes a mistyped number from a claim with no
+// movements. Pure read: it submits, approves, rejects, and
+// reimburses nothing, emits no audit event, and changes no
+// state; submitting and deciding stay on the Go API
+// (SubmitExpense, ApproveExpense, RejectExpense,
+// ReimburseExpense). The employee/approver fields are the
+// same exposure level as the movement rows' actor field, and
+// the API-key scope gate needs read:ledger for every GET, so
+// the readback is covered exactly like the other operator
+// reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/expenses/EXP-001'
+func (s *server) handleGetExpense(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	expense, ok := s.ledgerFor(r).Expense(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrExpenseNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"expense": expense})
+}
+
 // handleListLoyaltyMovements implements
 // GET /loyalty-movements?account=&program= (LG-596): one
 // (account, program) pair's points movement log (issue,
@@ -22113,6 +22155,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /gift-cards/{card_no}", s.handleGetGiftCard)
 	mux.HandleFunc("GET /deferred-revenue-movements", s.handleListDeferredRevenueMovements)
 	mux.HandleFunc("GET /expense-movements", s.handleListExpenseMovements)
+	mux.HandleFunc("GET /expenses/{id}", s.handleGetExpense)
 	mux.HandleFunc("GET /loyalty-movements", s.handleListLoyaltyMovements)
 	mux.HandleFunc("GET /payout-charge-requests", s.handleListPayoutChargeRequests)
 	mux.HandleFunc("GET /payout-charges", s.handleListPayoutCharges)

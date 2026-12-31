@@ -11958,6 +11958,15 @@ movements; an unknown claim is an empty list (`[]`, never
 approves, rejects, and reimburses nothing, and returns no
 employee identity beyond the movement rows' own `actor`
 field; submitting and deciding stay on the Go API.
+`GET /expenses/{id}` (LG-633) reads back one claim itself
+in an `{"expense": {...}}` envelope — `amount_cents`,
+`currency`, `category`, `status`, `approver`, and the
+reimbursement `entry_id` — so a claim number can be checked
+without reconstructing it from the movement rows; unlike
+the movement list, an unknown number is a `404`
+(`ledger: expense not found`), not an empty list, so a
+mistyped number is distinguishable. It is likewise a pure
+read.
 
 `GET /loyalty-movements?account=&program=` (LG-596) lists
 one (account, program) pair's points movement log (issue,
