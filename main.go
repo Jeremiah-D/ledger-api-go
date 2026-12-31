@@ -6863,6 +6863,45 @@ func (s *server) handleListDeferredRevenues(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"deferred_revenues": rows})
 }
 
+// handleGetDeferredRevenue implements GET /deferred-revenues/{id}
+// (LG-630): read back one deferred revenue contract in a
+// {"deferred_revenue": {...}} envelope, so finance or servicing
+// holding a contract ID (the key audit events and the movement
+// list use) can confirm its period progress, remaining_cents,
+// and lifecycle status without pulling the LG-579 inventory with
+// every customer's contracts. The id matches exactly after
+// trimming surrounding whitespace: case is preserved, never
+// normalized. A blank id is a 400 and an unknown one a 404
+// ("ledger: deferred revenue contract not found", the
+// ErrDeferredRevenueNotFound wording). Pure read: it never
+// recognizes a period or terminates the contract
+// (RecognizeRevenue and TerminateDeferredRevenue stay on the Go
+// API, exactly as the list handler promises), returns no
+// movement log, emits no audit event, and changes no state.
+// Receipt, recognition, and termination stay on the Go API. The
+// API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads
+// (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/deferred-revenues/defrev-0001'
+func (s *server) handleGetDeferredRevenue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	contract, ok := s.ledgerFor(r).DeferredRevenue(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrDeferredRevenueNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deferred_revenue": contract})
+}
+
 // handleListCashAccounts implements GET /cash-accounts
 // (LG-580): every cash-class designation sorted by (account,
 // currency), so an operator can audit which accounts feed the
@@ -21854,6 +21893,9 @@ func (s *server) handler() http.Handler {
 	// upfront receipt with its period progress and status,
 	// read-only (listing never recognizes a period).
 	mux.HandleFunc("GET /deferred-revenues", s.handleListDeferredRevenues)
+	// LG-630: single deferred-revenue contract readback by
+	// contract ID, read-only, never recognizes a period.
+	mux.HandleFunc("GET /deferred-revenues/{id}", s.handleGetDeferredRevenue)
 	// LG-580: cash-class account inventory — every mark with
 	// its currency scope (empty = every currency), read-only.
 	mux.HandleFunc("GET /cash-accounts", s.handleListCashAccounts)

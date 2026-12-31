@@ -5044,6 +5044,14 @@ other value is 400), and `?currency=` filters that intersect; it is
 a pure read that never recognizes a period or terminates a contract
 — `RecognizeRevenue` and `TerminateDeferredRevenue` stay on the Go
 API, and the per-contract movement log is not returned.
+`GET /deferred-revenues/{id}` (LG-630) reads back one contract
+(period progress, `remaining_cents`, lifecycle status) in a
+`{"deferred_revenue": {...}}` envelope for finance or servicing
+holding a contract ID, without exposing every other customer's
+contracts in the full inventory; unknown IDs are 404, and the read
+is pure — it never recognizes a period or terminates the contract,
+so `periods_recognized` and `remaining_cents` are exactly as the
+last Go API movement left them.
 
 ### ACH returns (dishonored entries / 退票拒付)
 
