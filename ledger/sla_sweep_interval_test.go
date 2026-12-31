@@ -85,6 +85,17 @@ func waitForSLATicks(t *testing.T, sw *SLASweeper, n uint64, timeout time.Durati
 	waitFor(t, timeout, "ticks", func() bool { return sw.Ticks() >= n })
 }
 
+// waitForBreachedTotal waits until the sweeper's breach counter
+// reaches at least n. The counter is published by sweepOnce after
+// CheckSLAClocks returns, while the watch's Breached flag flips
+// inside CheckSLAClocks under the ledger lock — so observing a
+// breached watch does not yet imply the counter has caught up, and
+// asserting on it immediately races the sweeper goroutine.
+func waitForBreachedTotal(t *testing.T, sw *SLASweeper, n uint64, timeout time.Duration) {
+	t.Helper()
+	waitFor(t, timeout, "BreachedTotal", func() bool { return sw.BreachedTotal() >= n })
+}
+
 func TestSetSlaSweepIntervalInvalidRejectedLiveUnchanged(t *testing.T) {
 	_, sw, al, cancel := startRetuneTestSLASweeper(t, 500*time.Millisecond)
 	defer cancel()
@@ -198,6 +209,7 @@ func TestSetSlaSweepIntervalInFlightSweepNotInterrupted(t *testing.T) {
 	// the original cadence.
 	submitFednowPayout(t, l, "po-sla-1")
 	waitForWatchBreached(t, l, "po-sla-1", 3*time.Second)
+	waitForBreachedTotal(t, sw, 1, 3*time.Second)
 	if got := sw.BreachedTotal(); got != 1 {
 		t.Fatalf("BreachedTotal = %d, want 1 after the first breach", got)
 	}
@@ -212,8 +224,15 @@ func TestSetSlaSweepIntervalInFlightSweepNotInterrupted(t *testing.T) {
 	// new cadence — and the first breach is never counted twice.
 	submitFednowPayout(t, l, "po-sla-2")
 	waitForWatchBreached(t, l, "po-sla-2", 3*time.Second)
+	waitForBreachedTotal(t, sw, 2, 3*time.Second)
 	if got := sw.BreachedTotal(); got != 2 {
 		t.Fatalf("BreachedTotal = %d, want 2: each overdue watch breaches exactly once", got)
+	}
+	// Later sweeps over the same two breached watches must not
+	// count either breach again.
+	waitForSLATicks(t, sw, sw.Ticks()+2, 3*time.Second)
+	if got := sw.BreachedTotal(); got != 2 {
+		t.Fatalf("BreachedTotal = %d after further sweeps, want still 2", got)
 	}
 	if w, _ := l.SLAWatch("po-sla-1"); !w.Breached {
 		t.Fatalf("first watch Breached = false, want the sticky breach to hold")

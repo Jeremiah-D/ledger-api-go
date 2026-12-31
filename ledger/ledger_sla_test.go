@@ -414,6 +414,13 @@ func TestSLASweeper(t *testing.T) {
 	if got := l.SLABreachCounts()[RailFedNow]; got != 1 {
 		t.Errorf("breach count = %d, want 1", got)
 	}
+	// The sweeper publishes Ticks/BreachedTotal after
+	// CheckSLAClocks returns, so observing the breached watch
+	// above does not yet imply the counters have caught up:
+	// wait for the counter, then assert exactly.
+	waitFor(t, 5*time.Second, "sweeper BreachedTotal to reach 1", func() bool {
+		return sw.BreachedTotal() >= 1
+	})
 	if sw.Ticks() == 0 {
 		t.Error("sweeper ticks = 0")
 	}
