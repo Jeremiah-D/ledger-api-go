@@ -14,7 +14,7 @@ func TestInvoiceIssueGetLifecycle(t *testing.T) {
 
 	// Issue an invoice.
 	code, body := postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-1","account":"acme","currency":"USD","amount_cents":5000,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-1","account":"acme","currency":"USD","amount_cents":5000,"due_date":"2027-12-31T00:00:00Z"}`)
 	if code != 201 {
 		t.Fatalf("issue invoice: status=%d body=%v, want 201", code, body)
 	}
@@ -39,14 +39,14 @@ func TestInvoiceIssueGetLifecycle(t *testing.T) {
 
 	// Duplicate ID: 409.
 	code, _ = postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-1","account":"acme","amount_cents":100,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-1","account":"acme","amount_cents":100,"due_date":"2027-12-31T00:00:00Z"}`)
 	if code != 409 {
 		t.Fatalf("duplicate invoice: status=%d, want 409", code)
 	}
 
 	// Bad payload: 400.
 	code, _ = postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-2","account":"acme","amount_cents":0,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-2","account":"acme","amount_cents":0,"due_date":"2027-12-31T00:00:00Z"}`)
 	if code != 400 {
 		t.Fatalf("zero-amount invoice: status=%d, want 400", code)
 	}
@@ -57,9 +57,9 @@ func TestInvoiceApplyPaymentHTTP(t *testing.T) {
 	defer srv.Close()
 
 	postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-a","account":"acme","amount_cents":1000,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-a","account":"acme","amount_cents":1000,"due_date":"2027-12-31T00:00:00Z"}`)
 	postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-b","account":"acme","amount_cents":2000,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-b","account":"acme","amount_cents":2000,"due_date":"2027-12-31T00:00:00Z"}`)
 
 	// 2500 retires inv-a fully and inv-b partially.
 	code, body := postJSON(t, srv.URL+"/invoices/apply",
@@ -90,9 +90,9 @@ func TestInvoiceVoidHTTP(t *testing.T) {
 	// inv-p is issued first so the FIFO apply lands on it, leaving
 	// inv-v unpaid and voidable.
 	postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-p","account":"acme","amount_cents":1000,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-p","account":"acme","amount_cents":1000,"due_date":"2027-12-31T00:00:00Z"}`)
 	postJSON(t, srv.URL+"/invoices",
-		`{"id":"inv-v","account":"acme","amount_cents":1000,"due_date":"2026-12-31T00:00:00Z"}`)
+		`{"id":"inv-v","account":"acme","amount_cents":1000,"due_date":"2027-12-31T00:00:00Z"}`)
 	postJSON(t, srv.URL+"/invoices/apply",
 		`{"account":"acme","currency":"USD","amount_cents":1000}`)
 
