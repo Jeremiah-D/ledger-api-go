@@ -4173,6 +4173,45 @@ func (s *server) handleListSLAWatches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sla_watches": watches})
 }
 
+// handleGetSLAWatch implements GET /sla/watches/{id} (LG-631):
+// read back one settlement-SLA watch in a {"sla_watch": {...}}
+// envelope, so an operator holding a payout or transfer ID (the
+// watch ID is the payment ID, and the key a sla_breached audit
+// event carries) can confirm whether that payment breached, when
+// its deadline falls, and how it closed without pulling the
+// LG-561 inventory and filtering client-side. The id matches
+// exactly after trimming surrounding whitespace: case is
+// preserved, never normalized. A blank id is a 400 and an
+// unknown one a 404 ("ledger: sla watch not found"). The row
+// has the same shape as a list row — no derived state field;
+// open versus closed is read from closed_at, and breached is
+// the sticky flag. Pure read: it never evaluates the clock or
+// fires a breach (POST /sla/check and the background sweeper
+// own breach firing, exactly as the list handler promises),
+// emits no audit event, and changes no state. The API-key
+// scope gate needs read:ledger for every GET, so the readback
+// is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/sla/watches/po-sla-list-fednow'
+func (s *server) handleGetSLAWatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	watch, ok := s.ledgerFor(r).SLAWatch(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "ledger: sla watch not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sla_watch": watch})
+}
+
 // handleCheckSLA implements POST /sla/check (LG-185): the
 // operator-facing sweep that evaluates the tenant's open settlement-SLA
 // watches against the current time and fires breaches for watches past
@@ -21773,6 +21812,9 @@ func (s *server) handler() http.Handler {
 	// filterable by kind, rail, derived open/closed state, and the
 	// sticky breached flag (see ledger.ListSLAWatchesByKind et al.).
 	mux.HandleFunc("GET /sla/watches", s.handleListSLAWatches)
+	// LG-631: single settlement-SLA watch readback by payment ID
+	// (see ledger.SLAWatch); pure read, never evaluates the clock.
+	mux.HandleFunc("GET /sla/watches/{id}", s.handleGetSLAWatch)
 	// LG-563: balance threshold watch inventory — every configured
 	// alert band by (account, currency), filterable by account and
 	// currency (see ledger.ListBalanceWatches).
