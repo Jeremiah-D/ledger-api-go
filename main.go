@@ -6471,6 +6471,44 @@ func (s *server) handleListInstallmentPlans(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"installment_plans": rows})
 }
 
+// handleGetInstallmentPlan implements GET /installment-plans/{id}
+// (LG-629): read back one installment plan in an
+// {"installment_plan": {...}} envelope, so servicing or
+// collections holding a plan ID can confirm its terms, lifecycle
+// state, and posted_periods progress without pulling the LG-572
+// inventory with every customer's payer/payee. The id matches
+// exactly after trimming surrounding whitespace: case is
+// preserved, never normalized. A blank id is a 400 and an
+// unknown one a 404 ("ledger: installment plan not found", the
+// ErrInstallmentNotFound wording). Pure read: it never sweeps
+// due periods (InstallmentsDue stays on the Go API, exactly as
+// the list handler promises), emits no audit event, and changes
+// no state — a due-but-unswept plan still reads active with its
+// posted_periods unchanged. Opening, sweeping, early
+// settlement, and cancellation stay on the Go API. The API-key
+// scope gate needs read:ledger for every GET, so the readback
+// is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/installment-plans/ip-2026-001'
+func (s *server) handleGetInstallmentPlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	plan, ok := s.ledgerFor(r).InstallmentPlan(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrInstallmentNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installment_plan": plan})
+}
+
 // handleListFXLimitOrders implements GET /fx-limit-orders
 // (LG-574): the FX limit-order book in placement order, so an
 // operator can see every resting, filled, cancelled, and expired
@@ -21791,6 +21829,9 @@ func (s *server) handler() http.Handler {
 	// LG-572: installment-plan inventory — every plan with its
 	// lifecycle state and posted-period progress, read-only.
 	mux.HandleFunc("GET /installment-plans", s.handleListInstallmentPlans)
+	// LG-629: single installment-plan readback by plan ID,
+	// read-only, never sweeps due periods.
+	mux.HandleFunc("GET /installment-plans/{id}", s.handleGetInstallmentPlan)
 	// LG-574: FX limit-order book inventory — every order with
 	// its pair, limit price, and fill progress, read-only.
 	mux.HandleFunc("GET /fx-limit-orders", s.handleListFXLimitOrders)

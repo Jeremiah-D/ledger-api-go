@@ -5206,6 +5206,14 @@ in an `{"installment_plans": [...]}` envelope, with `?status=`
 intersecting; it is a pure read that never sweeps due periods —
 opening, sweeping, early settlement, and cancellation stay on the
 Go API.
+`GET /installment-plans/{id}` (LG-629) reads back one plan
+(terms, status, `posted_periods`) in an
+`{"installment_plan": {...}}` envelope for servicing or
+collections holding a plan ID, without exposing every other
+customer's payer/payee in the full inventory; unknown IDs are
+404, and the read is pure — it never sweeps due periods, so a
+due-but-unswept plan still reads `active` until
+`InstallmentsDue` runs on the Go API.
 
 **Rule amendment (LG-264):** `AmendInstallmentPlanRule` revises a
 live plan's billing rule in place — the first installment-plan
