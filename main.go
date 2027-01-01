@@ -7607,6 +7607,66 @@ func (s *server) handleListFXRateOverrides(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_overrides": rows})
 }
 
+// handleGetFXRateOverride implements GET
+// /fx-rate-overrides/{from}/{to} (LG-637): read back the one
+// manual FX rate override ever proposed for a directional pair
+// in a {"fx_rate_override": {...}} envelope, the same row shape
+// the LG-585 list returns, so operations holding a single pair
+// can confirm its maker-checker state (proposer/approver,
+// proposed price vs the market snapshot, reason, TTL and active
+// window) without pulling the full book and filtering
+// client-side. Both segments are trimmed, upper-cased, and must
+// be three-letter codes (an invalid code is a 400, mirroring
+// the list's filters); a blank segment is a 400, and a pair
+// never proposed — including the reverse direction of a
+// proposed pair — is a 404 ("ledger: FX rate override not
+// found", the ErrRateOverrideNotFound wording), unlike the
+// list's filters, where a no-match pair yields an empty list.
+// Pure read, like the list: it never proposes, approves or
+// rejects an override, and it runs no expiry sweep — an active
+// override past its ExpiresAt that no sweep has marked yet
+// reads back its stored "active" status (expiry stays lazy by
+// predicate on the conversion path, and ExpireRateOverrides
+// stays an operator timer), books nothing, emits no audit
+// event, and changes no state. The API-key scope gate needs
+// read:ledger for every GET, so the readback is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/fx-rate-overrides/USD/EUR
+func (s *server) handleGetFXRateOverride(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	from := strings.ToUpper(strings.TrimSpace(r.PathValue("from")))
+	if from == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from_currency is required"})
+		return
+	}
+	to := strings.ToUpper(strings.TrimSpace(r.PathValue("to")))
+	if to == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "to_currency is required"})
+		return
+	}
+	for _, code := range []string{from, to} {
+		valid := len(code) == 3
+		for i := 0; valid && i < len(code); i++ {
+			valid = code[i] >= 'A' && code[i] <= 'Z'
+		}
+		if !valid {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + code})
+			return
+		}
+	}
+	override, ok := s.ledgerFor(r).GetRateOverride(from, to)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrRateOverrideNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fx_rate_override": override})
+}
+
 // handleListLiquidityAlertThresholds implements GET
 // /liquidity-alert-thresholds (LG-586): every configured
 // low-liquidity alert floor sorted by (account, currency),
@@ -22223,6 +22283,11 @@ func (s *server) handler() http.Handler {
 	// manual override with its maker-checker state,
 	// read-only (listing never approves or sweeps expiry).
 	mux.HandleFunc("GET /fx-rate-overrides", s.handleListFXRateOverrides)
+	// LG-637: single FX rate-override readback by directional
+	// pair (see ledger.GetRateOverride); pure read, never
+	// sweeps expiry, unknown pair is 404 where the list
+	// filter goes empty.
+	mux.HandleFunc("GET /fx-rate-overrides/{from}/{to}", s.handleGetFXRateOverride)
 	// LG-586: liquidity alert-threshold inventory — every
 	// configured low-liquidity floor, read-only (listing
 	// never sets a threshold or evaluates an alert).

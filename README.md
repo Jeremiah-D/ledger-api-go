@@ -11805,6 +11805,15 @@ an empty list, not a `404`. It is a pure read: proposing,
 approving or rejecting an override stays on the Go API
 (`SetRateOverride` / `ApproveRateOverride` /
 `RejectRateOverride`) and no expiry sweep is run.
+`GET /fx-rate-overrides/{from}/{to}` (LG-637) reads back the
+one override ever proposed for a directional pair in a
+`{"fx_rate_override": {...}}` envelope, the same row shape as
+the list; both segments are case-insensitive three-letter
+codes (malformed is a `400`), and a pair never proposed —
+including the reverse direction — is a `404`, where the list
+filter goes empty. It is likewise a pure read with no expiry
+sweep: an active override past its `expires_at` that no sweep
+has marked yet reads back its stored `active` status.
 
 `GET /liquidity-alert-thresholds` (LG-586) lists every
 configured low-liquidity alert floor, sorted by
