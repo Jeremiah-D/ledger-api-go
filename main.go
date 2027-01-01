@@ -4064,6 +4064,69 @@ func (s *server) handleListBalanceWatches(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"watches": watches})
 }
 
+// handleGetBalanceWatch implements GET
+// /balance-watches/{account}/{currency} (LG-636): read back one
+// configured balance threshold watch in a {"watch": {...}} envelope,
+// the same row shape the LG-563 list returns, so operations holding a
+// single (account, currency) pair can confirm whether an alert band
+// is configured and at what low/high levels without pulling the full
+// inventory and filtering client-side. The account matches exactly
+// after trimming surrounding whitespace, case preserved; the currency
+// is trimmed, upper-cased, and must be a three-letter code (an
+// invalid code is a 400, mirroring the FX override list). A blank
+// account or currency segment is a 400, and an unknown pair is a 404
+// ("ledger: balance watch not found", the ErrBalanceWatchNotFound
+// wording) — unlike the list's filters, where an unknown account or
+// currency yields an empty list, so "no band configured here" is
+// distinguishable. Pure config readback, like the list: no current
+// balance, no breach state, no audit event, no metrics, and the
+// returned levels are copies, never aliases of the live config. The
+// API-key scope gate needs read:ledger for every GET, so the readback
+// is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/balance-watches/cust-123/USD
+func (s *server) handleGetBalanceWatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	account := strings.TrimSpace(r.PathValue("account"))
+	if account == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "account is required"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.PathValue("currency")))
+	if currency == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "currency is required"})
+		return
+	}
+	valid := len(currency) == 3
+	for i := 0; valid && i < len(currency); i++ {
+		valid = currency[i] >= 'A' && currency[i] <= 'Z'
+	}
+	if !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+		return
+	}
+	watch, ok := s.ledgerFor(r).GetBalanceWatch(ledger.AccountID(account), currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrBalanceWatchNotFound.Error()})
+		return
+	}
+	// Deep-copy the level pointers so the response can never alias
+	// (and a caller can never mutate) the live configuration.
+	if watch.LowCents != nil {
+		low := *watch.LowCents
+		watch.LowCents = &low
+	}
+	if watch.HighCents != nil {
+		high := *watch.HighCents
+		watch.HighCents = &high
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watch": watch})
+}
+
 // handleExpireHolds implements POST /holds/expire: the operator-facing
 // sweep that marks every hold whose ExpiresAt has passed as expired and
 // reports how many were marked. Expiry is lazy — expired holds already
@@ -21982,6 +22045,10 @@ func (s *server) handler() http.Handler {
 	// alert band by (account, currency), filterable by account and
 	// currency (see ledger.ListBalanceWatches).
 	mux.HandleFunc("GET /balance-watches", s.handleListBalanceWatches)
+	// LG-636: single balance threshold watch readback by
+	// (account, currency) (see ledger.GetBalanceWatch); pure config
+	// read, unknown pair is 404 where the list filter goes empty.
+	mux.HandleFunc("GET /balance-watches/{account}/{currency}", s.handleGetBalanceWatch)
 	// LG-129: transfer disputes — payer-initiated chargeback-style
 	// claims that freeze the disputed amount on the payee via a hold.
 	mux.HandleFunc("POST /disputes", s.handleRaiseDispute)

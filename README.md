@@ -3945,11 +3945,16 @@ environment. `?account=` and `?currency=` narrow the list (exact,
 case-sensitive, whitespace-trimmed; an unknown value is an empty
 list, never 404) and compose as an intersection. It is a pure config
 inventory — no current balances, no breach state — and read-only: no
-audit event, no metrics.
+audit event, no metrics. `GET /balance-watches/{account}/{currency}`
+reads back one watch as `{"watch": {...}}` in the same row shape
+(account exact, currency upper-cased and validated as a three-letter
+code); an unknown pair is a 404 (`ledger: balance watch not found`),
+unlike the list's unknown filters, which return an empty list.
 
 ```bash
 curl -s localhost:8080/balance-watches
 curl -s 'localhost:8080/balance-watches?account=cust-123&currency=USD'
+curl -s localhost:8080/balance-watches/cust-123/USD
 ```
 
 ### Intraday liquidity positions (`GET /liquidity/intraday`)

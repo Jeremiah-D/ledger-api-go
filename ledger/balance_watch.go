@@ -97,9 +97,13 @@ type watchBreachState struct {
 
 // Balance watch validation errors.
 var (
-	ErrEmptyWatchAccount = errors.New("ledger: balance watch account must not be empty")
-	ErrBalanceWatchEmpty = errors.New("ledger: balance watch must set at least one of low_cents, high_cents")
+	ErrEmptyWatchAccount   = errors.New("ledger: balance watch account must not be empty")
+	ErrBalanceWatchEmpty   = errors.New("ledger: balance watch must set at least one of low_cents, high_cents")
 	ErrInvalidBalanceWatch = errors.New("ledger: balance watch low_cents must be below high_cents")
+	// ErrBalanceWatchNotFound is reported when a single-watch readback
+	// names an (account, currency) pair with no configured watch
+	// (LG-636), mirroring ErrVANNotFound for virtual accounts.
+	ErrBalanceWatchNotFound = errors.New("ledger: balance watch not found")
 )
 
 // checkBalanceWatchConfig validates a watch configuration: at least one
