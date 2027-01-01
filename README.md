@@ -2024,7 +2024,11 @@ any other value is `400` naming the enum), `?creditor=`,
 normalization — an unknown creditor/debtor or a lowercase `usd`
 is an empty list, never `400`). The read never sweeps: the stored
 record keeps its issued status until the `ExpireRfPs` sweep marks
-it.
+it. `GET /rfp/{id}` reads back one request as `{"rfp": {...}}`
+(blank id `400`, unknown id `404`); it likewise never sweeps, so a
+lapsed-but-unswept issued request reads back with the effective
+`expired` status while the stored record stays `issued` until the
+sweep marks it.
 
 ```bash
 curl -s -X POST localhost:8080/rfp -H 'Content-Type: application/json' \

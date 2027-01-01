@@ -14814,6 +14814,46 @@ func (s *server) handleListRfPs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rfps": rfps})
 }
 
+// handleGetRfP implements GET /rfp/{id} (LG-634): read back one
+// request for payment in an {"rfp": {...}} envelope, so merchant
+// support holding an RfP ID (the payout transfer is named
+// "rfp/<id>/payout" and memo-stamped "rfp_of:<id>") can confirm
+// whether it was paid, what its transfer_id is, or whether it has
+// lapsed, without pulling the full creditor/debtor registry and
+// filtering client-side. The id matches exactly after trimming
+// surrounding whitespace: case is preserved, never normalized. A
+// blank id is a 400 and an unknown one a 404 ("ledger: rfp not
+// found", the ErrRfPNotFound wording). The read never sweeps,
+// exactly like the list (LG-557): an issued request past its
+// expires_at that no sweep has marked yet reads back with the
+// effective expired status while the stored record keeps its
+// issued status until the ExpireRfPs sweep marks it, so repeated
+// reads are stable and accept/reject keep their expired
+// semantics. Pure read otherwise: it accepts, rejects, and
+// expires nothing, emits no audit event, and bumps no metrics.
+// The API-key scope gate needs read:ledger for every GET, so the
+// readback is covered exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/rfp/rfp-1'
+func (s *server) handleGetRfP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	rfp, ok := s.ledgerFor(r).GetRfP(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrRfPNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rfp": rfp})
+}
+
 // handleAcceptRfP implements POST /rfp/{id}/accept (LG-171): the
 // debtor accepts the request, atomically authorizing and posting the
 // payout transfer debtor -> creditor (see ledger.AcceptRfP).
@@ -22312,6 +22352,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /cancellations", s.handleListCancellations)
 	mux.HandleFunc("POST /rfp", s.handleCreateRfP)
 	mux.HandleFunc("GET /rfp", s.handleListRfPs)
+	mux.HandleFunc("GET /rfp/{id}", s.handleGetRfP)
 	mux.HandleFunc("POST /rfp/{id}/accept", s.handleAcceptRfP)
 	mux.HandleFunc("POST /rfp/{id}/reject", s.handleRejectRfP)
 	mux.HandleFunc("GET /exports/camt056", s.handleCAMT056Export)
