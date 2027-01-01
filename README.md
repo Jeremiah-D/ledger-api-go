@@ -10843,7 +10843,7 @@ curl -s localhost:8080/accounts/merchant/rollup
   together, mirroring the accounting equation). Unknown accounts roll up
   to just themselves with zero balances.
 
-### Virtual accounts (`POST /virtual-accounts`, `GET /virtual-accounts`, `DELETE /virtual-accounts/{van}`)
+### Virtual accounts (`POST /virtual-accounts`, `GET /virtual-accounts`, `GET /virtual-accounts/{van}`, `DELETE /virtual-accounts/{van}`)
 
 **Virtual account numbers (VANs)** for collection: map a customer-facing
 account number to a real parent account, and every receipt naming the VAN
@@ -10889,6 +10889,15 @@ curl -s -X POST localhost:8080/virtual-accounts \
   per-merchant enumeration for collection operations. An empty value
   lists everything; an unknown parent returns an empty list, and the
   `version` in the response stays the global mapping counter.
+- `GET /virtual-accounts/{van}` reads back one mapping as
+  `{"virtual_account":{"van":...,"parent":...},"version":...}` (the
+  version is the same global mapping counter) — the single-VAN check
+  for which parent a customer/invoice number attributes to and
+  whether it is still registered. The VAN matches exactly (case
+  preserved); a blank VAN is `400` and an unknown one is `404`
+  (`ledger: virtual account not found`), unlike the list filter above
+  where an unknown parent returns an empty list. It is a pure read: it
+  registers, unregisters, and attributes nothing.
 
 ### Account tags and the tag-dimension rollup (`PUT /accounts/{id}/tags`, `GET /rollup?tag=k:v`)
 

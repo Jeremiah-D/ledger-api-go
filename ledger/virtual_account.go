@@ -31,6 +31,10 @@ var (
 	// a balance — receipts attribute to its parent, so there is nothing
 	// to pay from.
 	ErrVANNoDebit = errors.New("ledger: virtual account holds no balance and cannot pay")
+	// ErrVANNotFound is returned when an operation names a virtual
+	// account that is not registered. It is a sentinel: callers match
+	// it with errors.Is.
+	ErrVANNotFound = errors.New("ledger: virtual account not found")
 )
 
 // VirtualAccount is one virtual-account-number to parent-account

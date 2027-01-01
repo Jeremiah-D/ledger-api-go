@@ -18865,6 +18865,48 @@ func (s *server) handleListVirtualAccounts(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// handleGetVirtualAccount implements GET /virtual-accounts/{van}
+// (LG-635): read back one van -> parent mapping in a
+// {"virtual_account": {"van": ..., "parent": ...}, "version": ...}
+// envelope, so collection operations holding a single VAN (one per
+// customer or invoice) can confirm which parent it attributes to and
+// whether it is still registered, without pulling the full mapping
+// table and filtering client-side. The van matches exactly after
+// trimming surrounding whitespace: case is preserved, never
+// normalized. A blank van is a 400 and an unknown one a 404 ("ledger:
+// virtual account not found", the ErrVANNotFound wording) — unlike
+// the list's ?parent= filter, where an unknown parent yields an empty
+// list, so a mistyped or unregistered VAN is distinguishable here.
+// The version is the same global mapping counter the list, register,
+// and unregister responses carry. Pure read: it registers, unregisters,
+// and attributes nothing, emits no audit event, and bumps neither the
+// mapping version nor the ledger version. The API-key scope gate needs
+// read:ledger for every GET, so the readback is covered exactly like
+// the other operator reads (see apiKeyRequiredScope).
+//
+//	curl -s 'localhost:8080/virtual-accounts/van-cust-1'
+func (s *server) handleGetVirtualAccount(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	van := strings.TrimSpace(r.PathValue("van"))
+	if van == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "van is required"})
+		return
+	}
+	l := s.ledgerFor(r)
+	parent, ok := l.VirtualAccountParent(ledger.AccountID(van))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrVANNotFound.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"virtual_account": map[string]string{"van": van, "parent": string(parent)},
+		"version":         l.VirtualAccountVersion(),
+	})
+}
+
 // handleUnregisterVirtualAccount implements DELETE
 // /virtual-accounts/{van}: removes the mapping (see
 // ledger.UnregisterVirtualAccount). Unregistering an unknown VAN is an
@@ -22174,6 +22216,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /accounts/{id}/resume", s.handleResumeAccount)
 	mux.HandleFunc("POST /virtual-accounts", s.handleRegisterVirtualAccount)
 	mux.HandleFunc("GET /virtual-accounts", s.handleListVirtualAccounts)
+	mux.HandleFunc("GET /virtual-accounts/{van}", s.handleGetVirtualAccount)
 	mux.HandleFunc("DELETE /virtual-accounts/{van}", s.handleUnregisterVirtualAccount)
 	mux.HandleFunc("POST /accounts/{id}/close", s.handleCloseAccount)
 	mux.HandleFunc("PUT /rules/{id}", s.handleSetJournalRule)
