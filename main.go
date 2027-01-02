@@ -7552,6 +7552,56 @@ func (s *server) handleListSettlementCutoffs(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"settlement_cutoffs": rows})
 }
 
+// handleGetSettlementCutoff implements GET
+// /settlement-cutoffs/{currency} (LG-639): read back the one
+// configured settlement cutoff for a currency in a
+// {"settlement_cutoff": {...}} envelope, the same row shape
+// the LG-583 list returns, so operations holding a single
+// currency can confirm its cutoff wall-clock time and
+// timezone without pulling every currency's cutoff and
+// filtering client-side (which also narrows the data exposed
+// to one currency). The segment is trimmed, upper-cased, and
+// must be a three-letter code (an invalid code is a 400,
+// mirroring the list's filter); a blank segment is a 400,
+// and a currency with no cutoff configured is a 404
+// ("ledger: no settlement cutoff configured for currency",
+// the ErrNoSettlementCutoff wording), unlike the list's
+// filter, where a no-match currency yields an empty list.
+// Pure read, like the list: it never sets or clears a cutoff
+// (SetSettlementCutoff/ClearSettlementCutoff stay on the Go
+// API) and derives no next window, books nothing, emits no
+// audit event, and changes no state. The API-key scope gate
+// needs read:ledger for every GET, so the readback is covered
+// exactly like the other operator reads (see
+// apiKeyRequiredScope).
+//
+//	curl -s localhost:8080/settlement-cutoffs/USD
+func (s *server) handleGetSettlementCutoff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(r.PathValue("currency")))
+	if currency == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "currency is required"})
+		return
+	}
+	valid := len(currency) == 3
+	for i := 0; valid && i < len(currency); i++ {
+		valid = currency[i] >= 'A' && currency[i] <= 'Z'
+	}
+	if !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid currency code: " + currency})
+		return
+	}
+	cutoff, ok := s.ledgerFor(r).SettlementCutoff(currency)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ledger.ErrNoSettlementCutoff.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settlement_cutoff": cutoff})
+}
+
 // handleListAnchorCheckpoints implements GET
 // /anchor-checkpoints (LG-584): every audit-chain anchor
 // checkpoint oldest first, so an external auditor can check
@@ -22338,6 +22388,11 @@ func (s *server) handler() http.Handler {
 	// currency's cutoff time and timezone, read-only (listing
 	// never derives a next window).
 	mux.HandleFunc("GET /settlement-cutoffs", s.handleListSettlementCutoffs)
+	// LG-639: single settlement-cutoff readback by currency
+	// (see ledger.SettlementCutoff); pure read, never derives
+	// a next window, unconfigured currency is 404 where the
+	// list filter goes empty.
+	mux.HandleFunc("GET /settlement-cutoffs/{currency}", s.handleGetSettlementCutoff)
 	// LG-584: anchor-checkpoint inventory — every audit-chain
 	// checkpoint oldest first with its signing key, read-only
 	// (listing never anchors or verifies).

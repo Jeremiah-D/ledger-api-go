@@ -11779,6 +11779,11 @@ empty list, not a `404`. It is a pure read: setting or
 clearing a cutoff stays on the Go API
 (`SetSettlementCutoff` / `ClearSettlementCutoff`) and no
 next window is derived.
+`GET /settlement-cutoffs/{currency}` (LG-639) reads back the
+one cutoff for a currency in a `{"settlement_cutoff": {...}}`
+envelope, same row shape as the list; an unconfigured
+currency is a `404` here where the list filter goes empty,
+and the read is equally pure — it derives no next window.
 
 `GET /anchor-checkpoints` (LG-584) lists the audit-chain
 anchor checkpoints themselves, oldest first, in a
