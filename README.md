@@ -11758,6 +11758,13 @@ a `404`. It is a pure read: setting or resetting a breaker
 stays on the Go API (`SetFXRateBreaker` /
 `ResetFXRateBreaker`) and no live rate is evaluated, so
 listing can never trip a breaker.
+`GET /fx-rate-breakers/{from}/{to}` (LG-638) reads back the
+one breaker for a directional pair in a
+`{"fx_rate_breaker": {...}}` envelope, same row shape as the
+list; an unconfigured pair (including the reverse direction)
+is a `404` here where the list filter goes empty, and the
+read is equally pure — it evaluates no live rate, so it can
+never trip the breaker it reports.
 
 `GET /settlement-cutoffs` (LG-583) lists the configured
 per-currency settlement cutoffs themselves, sorted by
